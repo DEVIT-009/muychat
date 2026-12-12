@@ -1,10 +1,30 @@
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
+import { createBrowserRouter, Navigate, RouterProvider } from 'react-router'
 import './index.css'
-import App from './App.tsx'
+import AuthProvider from '@/components/AuthProvider'
+import ProtectedRoute from '@/components/ProtectedRoute'
+import InboxPage from '@/pages/InboxPage'
+import LoginPage from '@/pages/LoginPage'
+
+const router = createBrowserRouter([
+  { path: '/', element: <Navigate to="/inbox" replace /> },
+  { path: '/login', element: <LoginPage /> },
+  {
+    path: '/inbox',
+    element: (
+      <ProtectedRoute>
+        <InboxPage />
+      </ProtectedRoute>
+    ),
+  },
+  { path: '*', element: <Navigate to="/inbox" replace /> },
+])
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    <App />
+    <AuthProvider>
+      <RouterProvider router={router} />
+    </AuthProvider>
   </StrictMode>,
 )
