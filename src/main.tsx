@@ -4,6 +4,7 @@ import { createBrowserRouter, Navigate, RouterProvider } from 'react-router'
 import './index.css'
 import AuthProvider from '@/components/AuthProvider'
 import ProtectedRoute from '@/components/ProtectedRoute'
+import CreateShopPage from '@/pages/CreateShopPage'
 import InboxPage from '@/pages/InboxPage'
 import LoginPage from '@/pages/LoginPage'
 
@@ -15,6 +16,14 @@ const router = createBrowserRouter([
     element: (
       <ProtectedRoute>
         <InboxPage />
+      </ProtectedRoute>
+    ),
+  },
+  {
+    path: '/create-shop',
+    element: (
+      <ProtectedRoute>
+        <CreateShopPage />
       </ProtectedRoute>
     ),
   },
