@@ -1,0 +1,13 @@
+# Copy to .dev.vars (git-ignored) and fill in. Local dev only.
+
+# Local Supabase (from `supabase status`: API_URL, PUBLISHABLE_KEY, SECRET_KEY)
+SUPABASE_URL=http://127.0.0.1:54321
+SUPABASE_PUBLISHABLE_KEY=
+SUPABASE_SECRET_KEY=
+
+# The MuyChat app address (allowed to call the Worker from the browser)
+APP_ORIGIN=http://localhost:5173
+
+# Public https address of this Worker (Telegram sends webhooks here).
+# Local: the cloudflared tunnel address. Set it with `pnpm tunnel <url>`.
+WORKER_PUBLIC_URL=

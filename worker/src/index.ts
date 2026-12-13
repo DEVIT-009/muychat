@@ -1,0 +1,248 @@
+// MuyChat bot server (Cloudflare Worker).
+//
+// POST /telegram/webhook/:channelId  Telegram sends each new message of that
+//                                    channel's bot here. We save it.
+// POST /channels/telegram/connect    The app connects a shop's bot (owner/admin).
+// POST /messages/send                The app sends a staff reply. We check the
+//                                    user, send it to Telegram, then save it.
+
+import { Bot, GrammyError, webhookCallback } from 'grammy'
+import type { Message } from 'grammy/types'
+import { Hono } from 'hono'
+import { cors } from 'hono/cors'
+import type { Env } from './env'
+import { createAdminClient, getAppUser, getChannelSecret } from './supabase'
+import {
+  botFromSecret,
+  isValidBotToken,
+  newWebhookSecret,
+  saveCustomerMessage,
+  webhookUrl,
+} from './telegram'
+
+const MAX_TEXT = 4096 // Telegram's limit for one message
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+const app = new Hono<{ Bindings: Env }>()
+
+app.get('/', (c) => c.text('MuyChat worker is running'))
+
+// The browser app may call these from APP_ORIGIN only.
+for (const path of ['/messages/*', '/channels/*']) {
+  app.use(path, (c, next) =>
+    cors({ origin: c.env.APP_ORIGIN, allowHeaders: ['authorization', 'content-type'], allowMethods: ['POST'] })(
+      c,
+      next,
+    ),
+  )
+}
+
+// ---------------------------------------------------------------------
+// Incoming: Telegram → MuyChat
+// ---------------------------------------------------------------------
+
+app.post('/telegram/webhook/:channelId', async (c) => {
+  const channelId = c.req.param('channelId')
+  if (!UUID.test(channelId)) return c.text('Not found', 404)
+
+  const db = createAdminClient(c.env)
+  const secret = await getChannelSecret(db, channelId)
+  if (!secret) return c.text('Not found', 404)
+
+  const bot = botFromSecret(secret)
+  // Only private chats with the bot (not groups or channels).
+  bot.chatType('private').on('message', (ctx) => saveCustomerMessage(ctx, db))
+
+  // Checks the secret header, then runs the handler above.
+  return webhookCallback(bot, 'hono', { secretToken: secret.webhook_secret })(c)
+})
+
+// ---------------------------------------------------------------------
+// Connect a Telegram bot to a shop.
+// Body: { shopId, token }   Header: Authorization: Bearer <Supabase access token>
+// Answers { channel: { id, name } } or { error }.
+// ---------------------------------------------------------------------
+
+app.post('/channels/telegram/connect', async (c) => {
+  const env = c.env
+  const user = await getAppUser(c)
+  if (!user) return c.json({ error: 'Please log in again.' }, 401)
+
+  const body = (await c.req.json().catch(() => null)) as { shopId?: unknown; token?: unknown } | null
+  const shopId = typeof body?.shopId === 'string' ? body.shopId : ''
+  const token = typeof body?.token === 'string' ? body.token.trim() : ''
+  if (!UUID.test(shopId)) return c.json({ error: 'Shop not found.' }, 400)
+  if (!isValidBotToken(token)) {
+    return c.json({ error: 'This does not look like a bot token. Copy it again from @BotFather.' }, 400)
+  }
+
+  // 1. Only owners/admins of this shop (checked as the user, with RLS).
+  const { data: allowed, error: roleError } = await user.userDb.rpc('has_shop_role', {
+    p_shop_id: shopId,
+    p_roles: ['owner', 'admin'],
+  })
+  if (roleError) return c.json({ error: roleError.message }, 500)
+  if (!allowed) return c.json({ error: 'Only the shop owner or an admin can connect channels.' }, 403)
+
+  if (!env.WORKER_PUBLIC_URL?.startsWith('https://')) {
+    return c.json({ error: 'The bot server has no public https address (WORKER_PUBLIC_URL).' }, 500)
+  }
+
+  // 2. Ask Telegram who this bot is (also proves the token works).
+  let me
+  try {
+    me = await new Bot(token).api.getMe()
+  } catch (err) {
+    if (err instanceof GrammyError && (err.error_code === 401 || err.error_code === 404)) {
+      return c.json({ error: 'Telegram says this token is not valid. Check it in @BotFather.' }, 400)
+    }
+    console.error('getMe failed', err)
+    return c.json({ error: 'Could not reach Telegram. Try again.' }, 502)
+  }
+
+  // 3. Find or create the channel. One bot can belong to one shop only.
+  const db = createAdminClient(env)
+  const { data: existing, error: findError } = await db
+    .from('channels')
+    .select('id, shop_id')
+    .eq('type', 'telegram')
+    .eq('external_id', String(me.id))
+    .maybeSingle()
+  if (findError) return c.json({ error: findError.message }, 500)
+  if (existing && existing.shop_id !== shopId) {
+    return c.json({ error: 'This bot is already connected to another shop.' }, 409)
+  }
+
+  let channelId = existing?.id as string | undefined
+  if (!channelId) {
+    const { data: created, error: createError } = await db
+      .from('channels')
+      .insert({ shop_id: shopId, type: 'telegram', name: `@${me.username}`, external_id: String(me.id) })
+      .select('id')
+      .single()
+    if (createError) return c.json({ error: createError.message }, 500)
+    channelId = created.id as string
+  }
+
+  // 4. Save the token (hidden table) with a fresh webhook secret.
+  const webhookSecret = newWebhookSecret()
+  const { error: secretError } = await db.from('channel_secrets').upsert({
+    channel_id: channelId,
+    bot_token: token,
+    webhook_secret: webhookSecret,
+    bot_info: me,
+    updated_at: new Date().toISOString(),
+  })
+  if (secretError) return c.json({ error: secretError.message }, 500)
+
+  // 5. Tell Telegram where to send this bot's messages.
+  try {
+    await new Bot(token, { botInfo: me }).api.setWebhook(webhookUrl(env.WORKER_PUBLIC_URL, channelId), {
+      secret_token: webhookSecret,
+      allowed_updates: ['message'],
+    })
+  } catch (err) {
+    console.error('setWebhook failed', err)
+    const reason = err instanceof GrammyError ? err.description : 'network error'
+    return c.json({ error: `Telegram could not set the webhook (${reason}).` }, 502)
+  }
+
+  // 6. Mark it connected (the app shows this).
+  const name = `@${me.username}`
+  const { error: updateError } = await db
+    .from('channels')
+    .update({ name, connected_at: new Date().toISOString() })
+    .eq('id', channelId)
+  if (updateError) return c.json({ error: updateError.message }, 500)
+
+  return c.json({ channel: { id: channelId, name } })
+})
+
+// ---------------------------------------------------------------------
+// Outgoing: staff reply in MuyChat → Telegram
+// Body: { conversationId, text }   Header: Authorization: Bearer <Supabase access token>
+// Answers { message: { id, sender, text, created_at } } or { error }.
+// ---------------------------------------------------------------------
+
+type ConversationForSend = {
+  id: string
+  shop_id: string
+  customer: { external_id: string } | null
+  channel: { id: string; type: string } | null
+}
+
+app.post('/messages/send', async (c) => {
+  const env = c.env
+
+  // 1. Who is asking? (their Supabase login)
+  const user = await getAppUser(c)
+  if (!user) return c.json({ error: 'Please log in again.' }, 401)
+
+  // 2. Check the input.
+  const body = (await c.req.json().catch(() => null)) as { conversationId?: unknown; text?: unknown } | null
+  const conversationId = typeof body?.conversationId === 'string' ? body.conversationId : ''
+  const text = typeof body?.text === 'string' ? body.text.trim() : ''
+  if (!conversationId || !text) return c.json({ error: 'Message is empty.' }, 400)
+  if (text.length > MAX_TEXT) return c.json({ error: `Message is too long (max ${MAX_TEXT} characters).` }, 400)
+
+  // 3. Load the chat AS THE USER: RLS only finds it if they work at that shop.
+  const { data, error } = await user.userDb
+    .from('conversations')
+    .select('id, shop_id, customer:customers(external_id), channel:channels(id, type)')
+    .eq('id', conversationId)
+    .maybeSingle()
+  if (error) return c.json({ error: error.message }, 500)
+  const conversation = data as unknown as ConversationForSend | null
+  if (!conversation || !conversation.customer || !conversation.channel) {
+    return c.json({ error: 'Chat not found.' }, 404)
+  }
+
+  // 4. Only Telegram for now, and only connected channels (demo chats are not).
+  const { channel, customer } = conversation
+  if (channel.type !== 'telegram') {
+    return c.json({ error: `Sending to ${channel.type} is not supported yet.` }, 400)
+  }
+  const db = createAdminClient(env)
+  const secret = await getChannelSecret(db, channel.id)
+  if (!secret) {
+    return c.json({ error: 'This Telegram channel is not connected, so the message cannot be sent.' }, 400)
+  }
+
+  // 5. Send to the customer on Telegram.
+  let sent: Message.TextMessage
+  try {
+    sent = await botFromSecret(secret).api.sendMessage(customer.external_id, text)
+  } catch (err) {
+    if (err instanceof GrammyError && err.error_code === 403) {
+      return c.json({ error: 'The customer blocked the bot or deleted the chat, so they cannot get messages.' }, 422)
+    }
+    if (err instanceof GrammyError && err.error_code === 401) {
+      return c.json({ error: 'The bot token stopped working. Connect the bot again in Channels.' }, 422)
+    }
+    console.error('Telegram sendMessage failed', err)
+    const reason = err instanceof GrammyError ? err.description : 'network error'
+    return c.json({ error: `Telegram did not accept the message (${reason}).` }, 502)
+  }
+
+  // 6. Save it (service role; we already checked the user above).
+  const { data: saved, error: saveError } = await db
+    .from('messages')
+    .insert({
+      shop_id: conversation.shop_id,
+      conversation_id: conversation.id,
+      sender: 'shop',
+      sender_user_id: user.userId,
+      text,
+      external_id: String(sent.message_id),
+    })
+    .select('id, sender, text, created_at')
+    .single()
+
+  if (saveError) {
+    console.error('Sent to Telegram but could not save', saveError)
+    return c.json({ error: 'The message was sent, but could not be saved. Reload the page.' }, 500)
+  }
+  return c.json({ message: saved })
+})
+
+export default app

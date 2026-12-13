@@ -1,0 +1,10 @@
+// Cloudflare Worker: receives Telegram webhooks and saves messages to Supabase.
+// Secrets for local dev live in .dev.vars (git-ignored); see .dev.vars.example.
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "muychat-worker",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "observability": { "enabled": true }
+}
