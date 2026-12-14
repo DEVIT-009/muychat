@@ -2,8 +2,12 @@ import { useEffect, useRef, useState } from 'react'
 import { Link, Navigate, useNavigate } from 'react-router'
 import ChatPanel from '@/components/ChatPanel'
 import ConversationList from '@/components/ConversationList'
+import MyInvites from '@/components/MyInvites'
+import ShopSwitcher from '@/components/ShopSwitcher'
+import { Radio, Users } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { useAuth } from '@/lib/auth-context'
+import { useCurrentShop } from '@/lib/current-shop'
 import {
   getConversations,
   listenToConversations,
@@ -12,7 +16,6 @@ import {
   type ConversationSummary,
   type Message,
 } from '@/lib/inbox'
-import { getMyShops, type Shop } from '@/lib/shop'
 import { supabase } from '@/lib/supabase'
 
 function errorText(err: unknown, fallback: string) {
@@ -27,7 +30,7 @@ function sortByLastMessage(list: ConversationSummary[]) {
 export default function InboxPage() {
   const navigate = useNavigate()
   const { session } = useAuth()
-  const [shops, setShops] = useState<Shop[] | null>(null)
+  const { shops, shop, switchShop, reload: reloadShops, error: shopError } = useCurrentShop()
   const [error, setError] = useState<string | null>(null)
   const [conversations, setConversations] = useState<ConversationSummary[] | null>(null)
   const [selectedId, setSelectedId] = useState<string | null>(null)
@@ -39,23 +42,16 @@ export default function InboxPage() {
     conversationsRef.current = conversations
   }, [selectedId, conversations])
 
-  // Uses the first shop for now.
-  const shop = shops?.[0] ?? null
-
-  useEffect(() => {
-    getMyShops()
-      .then(setShops)
-      .catch((err) => setError(errorText(err, 'Could not load your shop.')))
-  }, [])
+  const shopId = shop?.id
 
   // Live chat list. Each time the connection starts (or comes back after the
   // phone sleeps), load the full list so nothing is missed.
   useEffect(() => {
-    if (!shop) return
-    const shopId = shop.id
+    if (!shopId) return
+    const id = shopId
 
     function loadAll() {
-      getConversations(shopId)
+      getConversations(id)
         .then(setConversations)
         .catch((err) => setError(errorText(err, 'Could not load your chats.')))
     }
@@ -77,8 +73,22 @@ export default function InboxPage() {
       )
     }
 
-    return listenToConversations(shopId, { onChange: applyChange, onConnected: loadAll })
-  }, [shop])
+    return listenToConversations(id, { onChange: applyChange, onConnected: loadAll })
+  }, [shopId])
+
+  // Another shop: close the open chat and show "Loading chats…" until its list arrives.
+  function handleSwitchShop(id: string) {
+    if (id === shopId) return
+    setSelectedId(null)
+    setConversations(null)
+    switchShop(id)
+  }
+
+  // Joined a shop from the invite banner: open it right away.
+  async function handleJoined(joinedShopId: string) {
+    await reloadShops()
+    handleSwitchShop(joinedShopId)
+  }
 
   function handleSelect(id: string) {
     setSelectedId(id)
@@ -112,13 +122,13 @@ export default function InboxPage() {
     navigate('/login', { replace: true })
   }
 
-  if (error) {
+  if (error || shopError) {
     return (
-      <div className="flex min-h-screen items-center justify-center text-red-600">{error}</div>
+      <div className="flex min-h-screen items-center justify-center text-red-600">{error ?? shopError}</div>
     )
   }
 
-  if (shops === null) {
+  if (shop === undefined || shops === null) {
     return (
       <div className="flex min-h-screen items-center justify-center text-slate-500">Loading…</div>
     )
@@ -134,20 +144,25 @@ export default function InboxPage() {
   return (
     <div className="flex h-dvh flex-col bg-slate-100">
       <header className="flex items-center justify-between gap-3 border-b bg-white px-4 py-3 md:px-6">
-        <div className="flex min-w-0 items-baseline gap-3">
-          <h1 className="text-xl font-bold text-blue-600">MuyChat</h1>
-          <span className="truncate font-medium text-slate-700">{shop.name}</span>
+        <div className="flex min-w-0 items-center gap-3">
+          <h1 className="hidden text-xl font-bold text-blue-600 sm:block">MuyChat</h1>
+          <ShopSwitcher shops={shops} current={shop} onSwitch={handleSwitchShop} />
         </div>
         <div className="flex items-center gap-3">
           <span className="hidden text-sm text-slate-500 sm:inline">{session?.user.email}</span>
-          <Button variant="outline" nativeButton={false} render={<Link to="/channels" />}>
-            Channels
+          {/* Icon only on phones, icon + word on bigger screens. */}
+          <Button variant="outline" nativeButton={false} render={<Link to="/team" />} aria-label="Team">
+            <Users /> <span className="hidden sm:inline">Team</span>
+          </Button>
+          <Button variant="outline" nativeButton={false} render={<Link to="/channels" />} aria-label="Channels">
+            <Radio /> <span className="hidden sm:inline">Channels</span>
           </Button>
           <Button variant="outline" onClick={handleLogout}>
             Log out
           </Button>
         </div>
       </header>
+      <MyInvites className="border-b bg-white px-4 py-2 md:px-6" onJoined={(invite) => handleJoined(invite.shopId)} />
       <main className="flex min-h-0 flex-1">
         {/* Chat list: always on desktop; on phones only when no chat is open. */}
         <aside

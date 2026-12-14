@@ -1,5 +1,6 @@
 import { useState, type FormEvent } from 'react'
-import { useNavigate } from 'react-router'
+import { Link, useNavigate } from 'react-router'
+import MyInvites from '@/components/MyInvites'
 import { Button } from '@/components/ui/button'
 import {
   Card,
@@ -10,11 +11,20 @@ import {
 } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import { saveCurrentShopId, useCurrentShop } from '@/lib/current-shop'
 import { createShop } from '@/lib/shop'
 import { supabase } from '@/lib/supabase'
 
 export default function CreateShopPage() {
   const navigate = useNavigate()
+  const { userId, shops } = useCurrentShop()
+  const hasShops = (shops?.length ?? 0) > 0
+
+  // Open this shop when the Inbox loads.
+  function openShop(shopId: string) {
+    if (userId) saveCurrentShopId(userId, shopId)
+    navigate('/inbox', { replace: true })
+  }
   const [name, setName] = useState('')
   const [error, setError] = useState<string | null>(null)
   const [submitting, setSubmitting] = useState(false)
@@ -31,8 +41,8 @@ export default function CreateShopPage() {
 
     setSubmitting(true)
     try {
-      await createShop(trimmed)
-      navigate('/inbox', { replace: true })
+      const shop = await createShop(trimmed)
+      openShop(shop.id)
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not create the shop.')
       setSubmitting(false)
@@ -45,12 +55,16 @@ export default function CreateShopPage() {
   }
 
   return (
-    <div className="flex min-h-screen items-center justify-center bg-slate-100 p-4">
+    <div className="flex min-h-screen flex-col items-center justify-center gap-4 bg-slate-100 p-4">
+      {/* Invited by a shop? Join it instead of creating one. */}
+      <MyInvites className="w-full max-w-sm" onJoined={(invite) => openShop(invite.shopId)} />
       <Card className="w-full max-w-sm">
         <CardHeader>
           <CardTitle className="text-2xl">Create your shop</CardTitle>
           <CardDescription>
-            Give your shop a name. You can invite your staff later.
+            {hasShops
+              ? 'Start another shop. You will be its owner; your other shops stay as they are.'
+              : 'Give your shop a name. You can invite your staff later.'}
           </CardDescription>
         </CardHeader>
         <CardContent>
@@ -70,9 +84,15 @@ export default function CreateShopPage() {
             <Button type="submit" className="w-full" disabled={submitting}>
               {submitting ? 'Creating…' : 'Create shop'}
             </Button>
-            <Button type="button" variant="ghost" onClick={handleLogout}>
-              Log out
-            </Button>
+            {hasShops ? (
+              <Button type="button" variant="ghost" nativeButton={false} render={<Link to="/inbox" />}>
+                Back to inbox
+              </Button>
+            ) : (
+              <Button type="button" variant="ghost" onClick={handleLogout}>
+                Log out
+              </Button>
+            )}
           </form>
         </CardContent>
       </Card>

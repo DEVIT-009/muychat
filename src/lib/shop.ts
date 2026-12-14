@@ -6,30 +6,21 @@ export type Shop = {
   created_at: string
 }
 
-// Shops the logged-in user belongs to (RLS only returns your own shops).
-export async function getMyShops(): Promise<Shop[]> {
+export type ShopRole = 'owner' | 'admin' | 'staff'
+
+// A shop I belong to, with my role in it.
+export type MyShop = Shop & { role: ShopRole }
+
+// My shops (oldest membership first), each with my role.
+export async function getMyShops(userId: string): Promise<MyShop[]> {
   const { data, error } = await supabase
-    .from('shops')
-    .select('id, name, created_at')
+    .from('shop_members')
+    .select('role, shop:shops(id, name, created_at)')
+    .eq('user_id', userId)
     .order('created_at', { ascending: true })
 
   if (error) throw error
-  return data as Shop[]
-}
-
-export type ShopRole = 'owner' | 'admin' | 'staff'
-
-// Your role in a shop (null if you are not a member).
-export async function getMyRole(shopId: string, userId: string): Promise<ShopRole | null> {
-  const { data, error } = await supabase
-    .from('shop_members')
-    .select('role')
-    .eq('shop_id', shopId)
-    .eq('user_id', userId)
-    .maybeSingle()
-
-  if (error) throw error
-  return (data?.role as ShopRole | undefined) ?? null
+  return (data as unknown as { role: ShopRole; shop: Shop }[]).map((m) => ({ ...m.shop, role: m.role }))
 }
 
 // Create a shop and become its owner (database function create_shop).

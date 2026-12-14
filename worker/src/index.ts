@@ -3,8 +3,10 @@
 // POST /telegram/webhook/:channelId  Telegram sends each new message of that
 //                                    channel's bot here. We save it.
 // POST /channels/telegram/connect    The app connects a shop's bot (owner/admin).
+// POST /channels/disconnect          The app disconnects a channel (owner/admin).
 // POST /messages/send                The app sends a staff reply. We check the
 //                                    user, send it to Telegram, then save it.
+// POST /shops/invite                 Owner/admin invites someone by email.
 
 import { Bot, GrammyError, webhookCallback } from 'grammy'
 import type { Message } from 'grammy/types'
@@ -28,7 +30,7 @@ const app = new Hono<{ Bindings: Env }>()
 app.get('/', (c) => c.text('MuyChat worker is running'))
 
 // The browser app may call these from APP_ORIGIN only.
-for (const path of ['/messages/*', '/channels/*']) {
+for (const path of ['/messages/*', '/channels/*', '/shops/*']) {
   app.use(path, (c, next) =>
     cors({ origin: c.env.APP_ORIGIN, allowHeaders: ['authorization', 'content-type'], allowMethods: ['POST'] })(
       c,
@@ -159,6 +161,61 @@ app.post('/channels/telegram/connect', async (c) => {
 })
 
 // ---------------------------------------------------------------------
+// Disconnect a channel from its shop.
+// Body: { channelId }   Header: Authorization: Bearer <Supabase access token>
+// Answers { ok: true } or { error }.
+// The channel and its chats stay (history); new messages stop coming in and
+// replies can't be sent. Connecting the same bot again turns it back on.
+// ---------------------------------------------------------------------
+
+app.post('/channels/disconnect', async (c) => {
+  const user = await getAppUser(c)
+  if (!user) return c.json({ error: 'Please log in again.' }, 401)
+
+  const body = (await c.req.json().catch(() => null)) as { channelId?: unknown } | null
+  const channelId = typeof body?.channelId === 'string' ? body.channelId : ''
+  if (!UUID.test(channelId)) return c.json({ error: 'Channel not found.' }, 400)
+
+  // 1. Load the channel AS THE USER: RLS only finds it if they work at that shop.
+  const { data: channel, error } = await user.userDb
+    .from('channels')
+    .select('id, shop_id, type')
+    .eq('id', channelId)
+    .maybeSingle()
+  if (error) return c.json({ error: error.message }, 500)
+  if (!channel) return c.json({ error: 'Channel not found.' }, 404)
+
+  // 2. Only owners/admins of that shop.
+  const { data: allowed, error: roleError } = await user.userDb.rpc('has_shop_role', {
+    p_shop_id: channel.shop_id,
+    p_roles: ['owner', 'admin'],
+  })
+  if (roleError) return c.json({ error: roleError.message }, 500)
+  if (!allowed) return c.json({ error: 'Only the shop owner or an admin can disconnect channels.' }, 403)
+
+  // 3. Tell Telegram to stop sending this bot's messages to us. If this fails
+  //    (token revoked, Telegram down) we still disconnect: without the secret
+  //    the webhook answers "not found" and nothing is saved.
+  const db = createAdminClient(c.env)
+  const secret = await getChannelSecret(db, channelId)
+  if (secret && channel.type === 'telegram') {
+    try {
+      await botFromSecret(secret).api.deleteWebhook()
+    } catch (err) {
+      console.error('deleteWebhook failed (disconnecting anyway)', err)
+    }
+  }
+
+  // 4. Forget the token and mark it not connected.
+  const { error: deleteError } = await db.from('channel_secrets').delete().eq('channel_id', channelId)
+  if (deleteError) return c.json({ error: deleteError.message }, 500)
+  const { error: updateError } = await db.from('channels').update({ connected_at: null }).eq('id', channelId)
+  if (updateError) return c.json({ error: updateError.message }, 500)
+
+  return c.json({ ok: true })
+})
+
+// ---------------------------------------------------------------------
 // Outgoing: staff reply in MuyChat → Telegram
 // Body: { conversationId, text }   Header: Authorization: Bearer <Supabase access token>
 // Answers { message: { id, sender, text, created_at } } or { error }.
@@ -243,6 +300,48 @@ app.post('/messages/send', async (c) => {
     return c.json({ error: 'The message was sent, but could not be saved. Reload the page.' }, 500)
   }
   return c.json({ message: saved })
+})
+
+// ---------------------------------------------------------------------
+// Invite someone to a shop by email.
+// Body: { shopId, email, role: 'admin' | 'staff' }   Header: Authorization: Bearer <token>
+// Answers { inviteId } or { error }.
+// People without an account get an email with a sign-up link (local: Mailpit).
+// People with an account see the invite next time they open the app.
+// The answer is the same in both cases, so it doesn't reveal who has an account.
+// ---------------------------------------------------------------------
+
+app.post('/shops/invite', async (c) => {
+  const env = c.env
+  const user = await getAppUser(c)
+  if (!user) return c.json({ error: 'Please log in again.' }, 401)
+
+  const body = (await c.req.json().catch(() => null)) as { shopId?: unknown; email?: unknown; role?: unknown } | null
+  const shopId = typeof body?.shopId === 'string' ? body.shopId : ''
+  const email = typeof body?.email === 'string' ? body.email.trim().toLowerCase() : ''
+  const role = body?.role === 'admin' ? 'admin' : 'staff'
+  if (!UUID.test(shopId)) return c.json({ error: 'Shop not found.' }, 400)
+  if (!email) return c.json({ error: 'Please enter an email address.' }, 400)
+
+  // 1. Save the invite AS THE USER: the database checks they are owner/admin.
+  const { data: inviteId, error } = await user.userDb.rpc('create_shop_invite', {
+    p_shop_id: shopId,
+    p_email: email,
+    p_role: role,
+  })
+  if (error) return c.json({ error: error.message }, 400)
+
+  // 2. New people: email a sign-up link that opens the "Set password" page.
+  const { error: mailError } = await createAdminClient(env).auth.admin.inviteUserByEmail(email, {
+    redirectTo: `${env.APP_ORIGIN}/set-password`,
+  })
+  // "Already registered" is normal (they'll see the invite in the app).
+  if (mailError && mailError.code !== 'email_exists') {
+    console.error('inviteUserByEmail failed', mailError)
+    return c.json({ error: `The invite was saved, but the email could not be sent (${mailError.message}).` }, 502)
+  }
+
+  return c.json({ inviteId })
 })
 
 export default app

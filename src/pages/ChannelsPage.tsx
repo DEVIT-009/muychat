@@ -2,23 +2,23 @@ import { useEffect, useState, type FormEvent } from 'react'
 import { Link, Navigate } from 'react-router'
 import { ArrowLeft } from 'lucide-react'
 import ChannelBadge from '@/components/ChannelBadge'
+import ConfirmDialog from '@/components/ConfirmDialog'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
-import { useAuth } from '@/lib/auth-context'
-import { connectTelegram, getChannels, type ShopChannel } from '@/lib/channels'
+import { useCurrentShop } from '@/lib/current-shop'
+import { connectTelegram, disconnectChannel, getChannels, type ShopChannel } from '@/lib/channels'
 import { CHANNEL_INFO } from '@/lib/inbox'
-import { getMyRole, getMyShops, type Shop, type ShopRole } from '@/lib/shop'
 
 function errorText(err: unknown, fallback: string) {
   return err instanceof Error ? err.message : fallback
 }
 
 export default function ChannelsPage() {
-  const { session } = useAuth()
-  const [shop, setShop] = useState<Shop | null | undefined>(undefined) // undefined = loading
-  const [role, setRole] = useState<ShopRole | null>(null)
+  const { shop, error: shopError } = useCurrentShop()
+  const role = shop?.role ?? null
+  const shopId = shop?.id
   const [channels, setChannels] = useState<ShopChannel[] | null>(null)
   const [error, setError] = useState<string | null>(null)
 
@@ -26,24 +26,19 @@ export default function ChannelsPage() {
   const [connecting, setConnecting] = useState(false)
   const [connectError, setConnectError] = useState<string | null>(null)
   const [connected, setConnected] = useState<string | null>(null)
+  const [busyId, setBusyId] = useState<string | null>(null)
+  const [listError, setListError] = useState<string | null>(null)
+  // Channel waiting for "Disconnect" in the pop-up (kept while it fades out).
+  const [toDisconnect, setToDisconnect] = useState<ShopChannel | null>(null)
+  const [confirmOpen, setConfirmOpen] = useState(false)
 
-  const userId = session?.user.id
-
-  // Uses the first shop for now (same as the Inbox).
+  // The shop picked in the Inbox.
   useEffect(() => {
-    if (!userId) return
-    getMyShops()
-      .then(async (shops) => {
-        const first = shops[0] ?? null
-        if (first) {
-          const [myRole, list] = await Promise.all([getMyRole(first.id, userId), getChannels(first.id)])
-          setRole(myRole)
-          setChannels(list)
-        }
-        setShop(first)
-      })
+    if (!shopId) return
+    getChannels(shopId)
+      .then(setChannels)
       .catch((err) => setError(errorText(err, 'Could not load channels.')))
-  }, [userId])
+  }, [shopId])
 
   async function handleConnect(e: FormEvent) {
     e.preventDefault()
@@ -63,8 +58,23 @@ export default function ChannelsPage() {
     }
   }
 
-  if (error) {
-    return <div className="flex min-h-screen items-center justify-center text-red-600">{error}</div>
+  async function handleDisconnect(channel: ShopChannel) {
+    if (!shop) return
+    setBusyId(channel.id)
+    setListError(null)
+    setConnected(null)
+    try {
+      await disconnectChannel(channel.id)
+      setChannels(await getChannels(shop.id))
+    } catch (err) {
+      setListError(errorText(err, 'Could not disconnect the channel.'))
+    } finally {
+      setBusyId(null)
+    }
+  }
+
+  if (error || shopError) {
+    return <div className="flex min-h-screen items-center justify-center text-red-600">{error ?? shopError}</div>
   }
   if (shop === undefined) {
     return <div className="flex min-h-screen items-center justify-center text-slate-500">Loading…</div>
@@ -104,9 +114,25 @@ export default function ChannelsPage() {
                       <div className="text-xs text-slate-500">{CHANNEL_INFO[ch.type].label}</div>
                     </div>
                     {ch.connectedAt ? (
-                      <span className="rounded-full bg-green-100 px-2 py-0.5 text-xs font-medium text-green-700">
-                        Connected
-                      </span>
+                      <>
+                        <span className="rounded-full bg-green-100 px-2 py-0.5 text-xs font-medium text-green-700">
+                          Connected
+                        </span>
+                        {canManage && (
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            className="text-red-600"
+                            disabled={busyId === ch.id}
+                            onClick={() => {
+                              setToDisconnect(ch)
+                              setConfirmOpen(true)
+                            }}
+                          >
+                            {busyId === ch.id ? 'Disconnecting…' : 'Disconnect'}
+                          </Button>
+                        )}
+                      </>
                     ) : (
                       <span className="rounded-full bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-500">
                         Not connected
@@ -116,6 +142,7 @@ export default function ChannelsPage() {
                 ))}
               </ul>
             )}
+            {listError && <p className="mt-2 text-sm text-red-600">{listError}</p>}
           </CardContent>
         </Card>
 
@@ -162,6 +189,16 @@ export default function ChannelsPage() {
           <p className="text-center text-sm text-slate-500">Only the shop owner or an admin can connect channels.</p>
         )}
       </main>
+
+      <ConfirmDialog
+        open={confirmOpen}
+        onClose={() => setConfirmOpen(false)}
+        title={`Disconnect ${toDisconnect?.name ?? 'this channel'}?`}
+        description="New messages stop coming in and your team can't reply. Old chats stay. You can connect it again later with its token."
+        confirmLabel="Disconnect"
+        destructive
+        onConfirm={() => (toDisconnect ? handleDisconnect(toDisconnect) : undefined)}
+      />
     </div>
   )
 }

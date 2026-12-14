@@ -13,6 +13,15 @@ per shop. Later: KHQR payment links (ABA PayWay / Bakong) sent inside the chat.
 - When asked "what's next", **only describe** the next step. Do not edit, install or
   add anything until the user says to do it (e.g. "set it").
 - The user handles **git commits and pushes** themselves unless they ask otherwise.
+  Exception: when the user corrects how we work or sets a new rule, write it
+  into this file or the `muychat-dev` skill, then commit and push to `main`.
+  Use **one branch only: `main`** (no feature branches).
+- **Serious gaps first, small gaps later.** `[must-fix]` items in "Known gaps"
+  are fixed before any new feature. `[later]` items don't block; they are fixed
+  together before going live. Finish each feature properly so it doesn't leave
+  serious gaps behind (no endless fix → feature → fix loop).
+- For any work in this repo, follow the `muychat-dev` skill
+  (`.claude/skills/muychat-dev/SKILL.md`).
 - After making changes, say what changed and how to check it in the browser.
 - Do not leave dev servers running in the background.
 
@@ -52,18 +61,33 @@ Planned:
 ## Project layout
 
 ```
+.claude/skills/muychat-dev/  how to work on this repo (workflow, gaps-first rule,
+                        checks, report); scripts/open-gaps.sh lists open gaps
 src/
   main.tsx              AuthProvider + routes: / → /inbox, /login,
-                        /inbox, /channels, /create-shop (protected), * → /inbox
+                        /inbox, /team, /channels, /set-password, /create-shop
+                        (protected), * → /inbox
   index.css             Tailwind + shadcn theme
   vite-env.d.ts         types for VITE_SUPABASE_* and VITE_WORKER_URL env values
   pages/
     LoginPage.tsx       real login with Supabase (signInWithPassword), shows errors
-    CreateShopPage.tsx  "Create your shop" form (calls createShop)
+    CreateShopPage.tsx  "Create your shop" form (calls createShop); shows my
+                        pending invites above it; the new/joined shop opens in
+                        /inbox; "Back to inbox" if you already have a shop
+    TeamPage.tsx        members (with emails + roles), pending invites; owners/
+                        admins invite by email (admin/staff), cancel, remove,
+                        change roles admin ↔ staff (not your own; admins
+                        can't touch the owner); owner picks "Owner" for
+                        someone = hand over the shop (they become owner,
+                        you become admin)
+    SetPasswordPage.tsx  opened from the invite email link (already logged in
+                        by the link); choose a password → /inbox
     ChannelsPage.tsx    lists the shop's channels (Connected / Not connected);
-                        owners/admins paste a Telegram bot token to connect
-    InboxPage.tsx       loads shops; no shop → /create-shop; header shows shop name,
-                        user email, Channels, Log out (uses the first shop for now);
+                        owners/admins paste a Telegram bot token to connect,
+                        or Disconnect a connected one
+    InboxPage.tsx       no shop → /create-shop; header: ShopSwitcher, user email,
+                        Team, Channels, Log out; invite banner (MyInvites)
+                        under the header (Join → opens that shop);
                         chat list + chat panel from the database (phone: one at a time)
   components/
     AuthProvider.tsx    tracks the Supabase session (getSession + onAuthStateChange)
@@ -71,14 +95,29 @@ src/
     ConversationList.tsx  left list: channel logo, name, last message, unread
     ChatPanel.tsx       loads + shows messages, send box (sends via the Worker,
                         shows its error if sending fails); render with key=id
+    MyInvites.tsx       "You're invited to join X" rows with Join / Decline
+    ShopSwitcher.tsx    shop picker in the Inbox header (DropdownMenu: my shops
+                        with role, check on the current one, "Create a new shop")
     ChannelBadge.tsx    Telegram / Facebook / Instagram logo in brand color
                         (size-4 by default; pass className to resize)
-    ui/                 shadcn components: button, input, label, card
+    ConfirmDialog.tsx   our "Are you sure?" pop-up (shadcn AlertDialog): title,
+                        description, confirm label, destructive = red button
+    ui/                 shadcn components: button, input, label, card, select,
+                        dropdown-menu, alert-dialog
   lib/
     supabase.ts         Supabase client
     auth-context.ts     AuthContext + useAuth() hook
-    shop.ts             getMyShops(), createShop(name), getMyRole(shopId, userId)
+    shop.ts             getMyShops(userId) (my shops + my role in each),
+                        createShop(name)
+    current-shop.ts     useCurrentShop(): my shops + the shop I'm working in
+                        (saved per user in localStorage, falls back to the
+                        first shop), switchShop, reload; saveCurrentShopId.
+                        Inbox, Team and Channels all use it
     channels.ts         getChannels(shopId), connectTelegram(shopId, token)
+    team.ts             getMembers, getPendingInvites, inviteMember (via Worker),
+                        cancelInvite, removeMember, changeRole, getMyInvites,
+                        acceptInvite,
+                        declineInvite
     worker.ts           callWorker(path, body): POST to VITE_WORKER_URL with the
                         user's token; throws the Worker's {error} text
     inbox.ts            getConversations, getMessages, sendMessage (POST to
@@ -87,7 +126,10 @@ src/
                         Realtime: listenToConversations, listenToMessages
     utils.ts            cn() helper
 supabase/
-  config.jsonc          local Supabase config (auth site_url = http://localhost:5173)
+  config.jsonc          local Supabase config (auth site_url = http://localhost:5173,
+                        additional_redirect_urls allow http://localhost:5173/**
+                        so email links can open any page; restart Supabase
+                        after changing it)
   migrations/           SQL migrations (database tables, RLS, functions)
   seed.sql              local test data, loaded by `supabase db reset`
 .env.local              VITE_SUPABASE_URL, VITE_SUPABASE_PUBLISHABLE_KEY,
@@ -101,11 +143,20 @@ worker/
                         POST /channels/telegram/connect {shopId, token} → owner/
                           admin only; getMe, find/create channel (one bot = one
                           shop), save secret, setWebhook, set connected_at
+                        POST /channels/disconnect {channelId} → owner/admin
+                          only (channel loaded AS the user); deleteWebhook
+                          (errors ignored), delete the secret, connected_at =
+                          null. Chats stay; reconnect with the same token
                         POST /messages/send {conversationId, text} + Bearer token
                           → checks login, loads the chat AS the user (RLS =
                           membership check), sends with the bot, then saves with
                           the service role (external_id = Telegram message id).
                           Uses the channel's token from channel_secrets.
+                        POST /shops/invite {shopId, email, role} → create_shop_invite
+                          AS the user (owner/admin check), then
+                          auth.admin.inviteUserByEmail (redirect /set-password);
+                          "email_exists" is ignored so the answer never reveals
+                          who has an account
                         CORS: only APP_ORIGIN. Errors come back as {error}.
   src/env.ts, supabase.ts, telegram.ts  Env type, Supabase helpers, bot helpers
   scripts/set-public-url.mjs  `pnpm tunnel <https-url>`: saves
@@ -138,7 +189,7 @@ Migration `20261212154439_create_shops.sql`:
   (SECURITY DEFINER, used inside RLS policies to avoid recursion).
 - RLS: members see only their shops and those shops' members; owners/admins
   manage members (admins can't touch owners); owners/admins rename; owners delete;
-  anyone can leave; `anon` has no access.
+  anyone can leave (except the last owner, see member_roles); `anon` has no access.
 
 Migration `20261213001110_create_chats.sql`:
 - `channels` (shop's Telegram bot / Facebook Page / Instagram; type, name,
@@ -185,12 +236,59 @@ Migration `20261213050443_channel_secrets.sql`:
 - App users can no longer insert channels or update anything but `name`;
   channels are created by the Worker after checking the token.
 
-Known gaps (fix before real shops use it):
-- The last owner can leave a shop, leaving it without an owner.
-- Deleting a user does not delete their shops (shops with no members remain).
+Migration `20261213093422_shop_invites.sql`:
+- `shop_invites` (shop_id, email lowercase, role admin|staff, invited_by,
+  accepted_at). One pending invite per email per shop.
+- `create_shop_invite(shop, email, role)`: owners/admins only; refuses bad
+  emails, owner role, and people already in the team; re-inviting refreshes it.
+- `get_my_invites()`, `accept_shop_invite(id)`, `decline_shop_invite(id)`:
+  matched by the login email (`current_user_email()` = JWT email claim).
+- `get_shop_members(shop)`: members with email (members of that shop only).
+- RLS: members see their shop's invites; owners/admins cancel (delete) them.
+
+Migration `20261214152653_member_roles.sql`:
+- App users may only update `shop_members.role` (no moving rows to another
+  user/shop) and can't insert members directly: people join only via
+  `create_shop()` or `accept_shop_invite()`.
+- Trigger `keep_one_owner`: a shop always keeps its owner. The last
+  owner can't be demoted, removed or leave. Deleting the whole shop or the
+  user's account is still allowed.
+
+Migration `20261214155241_one_owner_per_shop.sql`:
+- **Exactly one owner per shop** (constraint `one_owner_per_shop`, checked at
+  the end of each transaction). Existing extra owners were made admins.
+- App users can only switch roles between admin and staff (RLS); nobody can
+  make an owner by changing a role.
+- `transfer_shop_ownership(shop, new_owner)`: owner only; the member becomes
+  owner and the caller becomes admin, in one step.
+
+Invite emails locally: open Mailpit http://127.0.0.1:54324. The link logs the
+person in and opens /set-password. Re-inviting someone who never set a password
+sends a new email.
+
+## Known gaps
+
+Open problems in features that are already built. Each has a level (rules in the
+`muychat-dev` skill):
+- `[must-fix]`: serious (users get stuck, data leaks or is lost, security, or a
+  feature can't do its main job). Fix before any new feature.
+- `[later]`: small or rare; there is a workaround or nobody hits it yet. Don't
+  block on it; all `[later]` items are reviewed together before going live.
+- `[go-live]`: only matters online; fixed as part of "Put it online".
+When one is fixed, delete its line and mention the fix in Progress.
+
+- [ ] `[later]` Deleting a user does not delete their shops (shops with no
+  members remain; nobody sees them).
+- [ ] `[go-live]` Supabase's built-in email sender has a low hourly limit on the
+  hosted free plan; real invites need custom SMTP (e.g. Resend free tier).
 
 ## Conventions
 
+- **Use our own UI controls, never the browser's built-in ones.** Menus to pick
+  a value: shadcn `Select` (pass `items` so the trigger shows the label). Menus
+  of actions: `DropdownMenu`. "Are you sure?": `ConfirmDialog`. Don't use
+  native `<select>`, `window.confirm`, `window.alert` or `window.prompt`. Add
+  missing shadcn components when needed.
 - shadcn Button uses Base UI: to render it as a link use
   `<Button nativeButton={false} render={<Link to="..." />}>`.
 - Add shadcn components with `pnpm dlx shadcn@latest add <name>`.
@@ -247,13 +345,17 @@ Done:
 12. Telegram bot Part B: staff replies are sent to Telegram via the Worker
 13. Telegram bot Part C: Channels page; owners/admins connect their own bot
     (token in channel_secrets); each shop can have its own bots
+14. Channel logos; Team page: invite staff by email, join/decline invites,
+    set password from the email link, remove members
+15. Fixed gaps: shop switcher (pick your shop in the Inbox, remembered per
+    user; create another shop) and change roles on the Team page. Also: every
+    shop keeps at least one owner, members join only by invite
+16. One owner per shop (hand over = new owner, old owner → admin);
+    Disconnect a channel on the Channels page
 
-Next step (in progress): invite staff to a shop by email, so a team can answer
-together.
-
-After that (not decided):
+Next step: no `[must-fix]` gaps are open. Options:
 - Put it online: hosted Supabase + deploy the Worker + Cloudflare Pages
-- Disconnect a channel (deleteWebhook + remove secret)
+  (start by reviewing the `[later]` and `[go-live]` gaps)
 
 Later:
 - Facebook Page + Instagram channels (Meta webhooks in the Worker)

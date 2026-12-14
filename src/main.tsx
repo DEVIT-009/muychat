@@ -8,6 +8,8 @@ import ChannelsPage from '@/pages/ChannelsPage'
 import CreateShopPage from '@/pages/CreateShopPage'
 import InboxPage from '@/pages/InboxPage'
 import LoginPage from '@/pages/LoginPage'
+import SetPasswordPage from '@/pages/SetPasswordPage'
+import TeamPage from '@/pages/TeamPage'
 
 const router = createBrowserRouter([
   { path: '/', element: <Navigate to="/inbox" replace /> },
@@ -25,6 +27,22 @@ const router = createBrowserRouter([
     element: (
       <ProtectedRoute>
         <ChannelsPage />
+      </ProtectedRoute>
+    ),
+  },
+  {
+    path: '/team',
+    element: (
+      <ProtectedRoute>
+        <TeamPage />
+      </ProtectedRoute>
+    ),
+  },
+  {
+    path: '/set-password',
+    element: (
+      <ProtectedRoute>
+        <SetPasswordPage />
       </ProtectedRoute>
     ),
   },

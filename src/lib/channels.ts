@@ -26,6 +26,12 @@ export async function getChannels(shopId: string): Promise<ShopChannel[]> {
   }))
 }
 
+// Owner/admin: disconnect a channel. Its chats stay; new messages stop and
+// replies can't be sent until it is connected again.
+export async function disconnectChannel(channelId: string): Promise<void> {
+  await callWorker<{ ok: true }>('/channels/disconnect', { channelId })
+}
+
 // Owner/admin: connect a Telegram bot. The bot server checks the token with
 // Telegram, keeps it hidden, and sets the webhook.
 export async function connectTelegram(shopId: string, token: string): Promise<{ id: string; name: string }> {
