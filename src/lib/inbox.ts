@@ -14,11 +14,17 @@ export type ConversationSummary = {
   lastMessageAt: string | null
 }
 
+export type MessageKind = 'text' | 'photo' | 'sticker' | 'video' | 'voice' | 'audio' | 'file'
+
 export type Message = {
   id: string
   from: Sender
-  text: string
+  kind: MessageKind
+  text: string | null // the message, or a file's caption (may be empty)
   createdAt: string
+  // Photo / video / voice / file. hasFile = false: it could not be saved
+  // (e.g. over 20 MB). Get the file with getFileUrl/downloadFile (lib/files.ts).
+  file: { hasFile: boolean; name: string | null; mime: string | null; size: number | null } | null
 }
 
 export const CHANNEL_INFO: Record<Channel, { label: string }> = {
@@ -37,10 +43,53 @@ type ConversationRow = {
   channel: { type: Channel } | null
 }
 
-export type MessageRow = { id: string; sender: Sender; text: string; created_at: string }
+const MESSAGE_FIELDS = 'id, sender, text, created_at, kind, file_key, file_name, file_mime, file_size'
+
+export type MessageRow = {
+  id: string
+  sender: Sender
+  text: string | null
+  created_at: string
+  kind: MessageKind
+  file_key: string | null
+  file_name: string | null
+  file_mime: string | null
+  file_size: number | null
+}
 
 export function toMessage(row: MessageRow): Message {
-  return { id: row.id, from: row.sender, text: row.text, createdAt: row.created_at }
+  return {
+    id: row.id,
+    from: row.sender,
+    kind: row.kind,
+    text: row.text,
+    createdAt: row.created_at,
+    file:
+      row.kind === 'text'
+        ? null
+        : { hasFile: row.file_key !== null, name: row.file_name, mime: row.file_mime, size: row.file_size },
+  }
+}
+
+// Short text for the chat list (same as message_preview in the database).
+export function messagePreview(m: Message): string {
+  const caption = m.text ? `: ${m.text}` : ''
+  switch (m.kind) {
+    case 'text':
+      return m.text ?? ''
+    case 'photo':
+      return `📷 Photo${caption}`
+    case 'sticker':
+      return `${m.text ?? ''} Sticker`.trim()
+    case 'video':
+      return `🎬 Video${caption}`
+    case 'voice':
+      return `🎤 Voice message${caption}`
+    case 'audio':
+      return `🎵 ${m.file?.name ?? 'Audio'}${caption}`
+    case 'file':
+      return `📎 ${m.file?.name ?? 'File'}${caption}`
+  }
 }
 
 // The shop's chats, newest first (RLS only returns chats of your own shops).
@@ -69,7 +118,7 @@ export async function getConversations(shopId: string): Promise<ConversationSumm
 export async function getMessages(conversationId: string): Promise<Message[]> {
   const { data, error } = await supabase
     .from('messages')
-    .select('id, sender, text, created_at')
+    .select(MESSAGE_FIELDS)
     .eq('conversation_id', conversationId)
     .order('created_at', { ascending: true })
 
@@ -81,6 +130,16 @@ export async function getMessages(conversationId: string): Promise<Message[]> {
 // to the customer (Telegram), then saves it. Throws with a readable message.
 export async function sendMessage(conversationId: string, text: string): Promise<Message> {
   const answer = await callWorker<{ message: MessageRow }>('/messages/send', { conversationId, text })
+  return toMessage(answer.message)
+}
+
+// Send a photo or file (with an optional caption) the same way.
+export async function sendFile(conversationId: string, file: File, caption: string): Promise<Message> {
+  const form = new FormData()
+  form.append('conversationId', conversationId)
+  form.append('file', file)
+  if (caption) form.append('caption', caption)
+  const answer = await callWorker<{ message: MessageRow }>('/messages/send-file', form)
   return toMessage(answer.message)
 }
 

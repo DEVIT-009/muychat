@@ -6,5 +6,8 @@
   "main": "src/index.ts",
   "compatibility_date": "2026-12-01",
   "compatibility_flags": ["nodejs_compat"],
-  "observability": { "enabled": true }
+  "observability": { "enabled": true },
+  // Photos, videos and files from chats. Local dev (`pnpm dev`) uses a fake
+  // local bucket in .wrangler/, so no Cloudflare account is needed.
+  "r2_buckets": [{ "binding": "FILES", "bucket_name": "muychat-files" }]
 }

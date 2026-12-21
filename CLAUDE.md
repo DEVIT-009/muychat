@@ -51,9 +51,12 @@ Current (installed):
   via Supabase Auth (`@supabase/supabase-js`). Realtime for live chats.
 - `worker/`: Cloudflare Worker (wrangler) with Hono + grammY for the Telegram
   bot. Separate package with its own `package.json` (run pnpm inside `worker/`).
+- Cloudflare R2 (bucket `muychat-files`, binding `FILES`) for chat photos,
+  videos, voice and files. `pnpm dev` in `worker/` uses a fake local bucket
+  in `worker/.wrangler/` (no account needed).
 
 Planned:
-- Supabase Storage, more tables
+- more tables
 - TanStack Query, Zustand, React Hook Form + Zod
 - Meta (Facebook / Instagram) webhooks in the same Worker
 - Cloudflare Pages for hosting
@@ -94,7 +97,12 @@ src/
     ProtectedRoute.tsx  sends logged-out users to /login
     ConversationList.tsx  left list: channel logo, name, last message, unread
     ChatPanel.tsx       loads + shows messages, send box (sends via the Worker,
-                        shows its error if sending fails); render with key=id
+                        shows its error if sending fails); paperclip = attach
+                        one photo/file (max 20 MB), the text becomes its
+                        caption; render with key=id
+    MessageAttachment.tsx  photo/sticker (tap = full size in a Dialog), video,
+                        voice/audio players, other files = download button;
+                        "could not be saved" note when the file is missing
     MyInvites.tsx       "You're invited to join X" rows with Join / Decline
     ShopSwitcher.tsx    shop picker in the Inbox header (DropdownMenu: my shops
                         with role, check on the current one, "Create a new shop")
@@ -103,7 +111,7 @@ src/
     ConfirmDialog.tsx   our "Are you sure?" pop-up (shadcn AlertDialog): title,
                         description, confirm label, destructive = red button
     ui/                 shadcn components: button, input, label, card, select,
-                        dropdown-menu, alert-dialog
+                        dropdown-menu, alert-dialog, dialog
   lib/
     supabase.ts         Supabase client
     auth-context.ts     AuthContext + useAuth() hook
@@ -118,10 +126,15 @@ src/
                         cancelInvite, removeMember, changeRole, getMyInvites,
                         acceptInvite,
                         declineInvite
-    worker.ts           callWorker(path, body): POST to VITE_WORKER_URL with the
-                        user's token; throws the Worker's {error} text
+    worker.ts           callWorker(path, body): POST (JSON or FormData) to
+                        VITE_WORKER_URL with the user's token; getWorkerFile
+                        (GET → Blob); throws the Worker's {error} text
+    files.ts            useFileUrl(messageId): fetches a chat file once from
+                        the Worker → blob: URL; downloadFile (always a
+                        download, never opened as a page); formatFileSize
     inbox.ts            getConversations, getMessages, sendMessage (POST to
                         VITE_WORKER_URL/messages/send with the user's token),
+                        sendFile, messagePreview (chat list text for a message),
                         markConversationRead, time formatting, CHANNEL_INFO,
                         Realtime: listenToConversations, listenToMessages
     utils.ts            cn() helper
@@ -139,7 +152,10 @@ worker/
                         POST /telegram/webhook/:channelId → loads that channel's
                           token + secret from channel_secrets, checks the secret
                           header, saves via receive_customer_message
-                          (private chats only)
+                          (private chats only). Photos/video/voice/files are
+                          first copied to R2 (key telegram/<channel>/<file
+                          unique id>); over 20 MB or a failed download → saved
+                          without the file (never blocks the chat)
                         POST /channels/telegram/connect {shopId, token} → owner/
                           admin only; getMe, find/create channel (one bot = one
                           shop), save secret, setWebhook, set connected_at
@@ -152,6 +168,13 @@ worker/
                           membership check), sends with the bot, then saves with
                           the service role (external_id = Telegram message id).
                           Uses the channel's token from channel_secrets.
+                        POST /messages/send-file (form data: conversationId,
+                          file, caption) → same checks; sends as photo/video/
+                          audio/document, keeps a copy in R2 (uploads/...)
+                        GET /files/:messageId + Bearer token → loads the message
+                          AS the user (RLS), returns the file from R2. Only safe
+                          image/video/audio types keep their type; everything
+                          else is sent as application/octet-stream
                         POST /shops/invite {shopId, email, role} → create_shop_invite
                           AS the user (owner/admin check), then
                           auth.admin.inviteUserByEmail (redirect /set-password);
@@ -159,10 +182,12 @@ worker/
                           who has an account
                         CORS: only APP_ORIGIN. Errors come back as {error}.
   src/env.ts, supabase.ts, telegram.ts  Env type, Supabase helpers, bot helpers
+  src/files.ts          find the file in a Telegram message, copy it to R2,
+                        20 MB limit, upload kind, safe file names
   scripts/set-public-url.mjs  `pnpm tunnel <https-url>`: saves
                         WORKER_PUBLIC_URL in .dev.vars and re-points every
                         connected bot's webhook to it (bot tokens live in the DB)
-  wrangler.jsonc        Worker config
+  wrangler.jsonc        Worker config (incl. the R2 bucket binding)
   .dev.vars             local secrets (git-ignored); template: .dev.vars.example
   worker-configuration.d.ts  generated by `pnpm types`
 ```
@@ -262,6 +287,16 @@ Migration `20261214155241_one_owner_per_shop.sql`:
 - `transfer_shop_ownership(shop, new_owner)`: owner only; the member becomes
   owner and the caller becomes admin, in one step.
 
+Migration `20261220153318_message_files.sql`:
+- `messages.kind` (`text | photo | sticker | video | voice | audio | file`),
+  `file_key` (R2 key; null = file could not be saved), `file_name`,
+  `file_mime`, `file_size`. `text` may now be null for files (it is the
+  caption); text messages still need text.
+- `message_preview(kind, text, file_name)`: "📷 Photo: caption" etc.; the
+  `handle_new_message` trigger uses it for the chat list.
+- `receive_customer_message(...)` takes the file details too (extra
+  parameters with defaults). The files themselves are in R2, not the database.
+
 Invite emails locally: open Mailpit http://127.0.0.1:54324. The link logs the
 person in and opens /set-password. Re-inviting someone who never set a password
 sends a new email.
@@ -279,6 +314,12 @@ When one is fixed, delete its line and mention the fix in Progress.
 
 - [ ] `[later]` Deleting a user does not delete their shops (shops with no
   members remain; nobody sees them).
+- [ ] `[later]` Chat files stay in R2 when a channel, chat or shop is deleted
+  (nothing deletes them yet; nobody can see them, they only use space).
+- [ ] `[later]` If downloading a customer's file from Telegram fails (network
+  error), the message is saved without it and it is not tried again.
+- [ ] `[go-live]` Create the R2 bucket online: `wrangler r2 bucket create
+  muychat-files` (in `worker/`) before the first deploy.
 - [ ] `[go-live]` Supabase's built-in email sender has a low hourly limit on the
   hosted free plan; real invites need custom SMTP (e.g. Resend free tier).
 
@@ -325,6 +366,17 @@ cloudflared`), then `pnpm tunnel <the trycloudflare URL>` in `worker/`, then
 `pnpm dev` in `worker/` (restart it if it was running). Connect a bot in the
 app: Inbox → Channels → paste token. The tunnel URL changes each time
 cloudflared restarts: run `pnpm tunnel <new URL>` again (no need to reconnect).
+If bot messages stop arriving, the tunnel address is usually dead: Telegram's
+`getWebhookInfo` then shows error 530 and `pending_update_count` > 0 (it keeps
+waiting messages up to 24 h and delivers them once the address is fixed).
+
+Local dev needs 3 terminals: `pnpm dev` (app), `pnpm dev` in `worker/`, and
+cloudflared. `pnpm tunnel` is a one-off command (run it in the Worker terminal:
+stop the Worker, run it, start the Worker again). Supabase runs in Docker.
+
+Chat files locally: `worker/.wrangler/state/v3/r2/` (fake R2 bucket made by
+`wrangler dev`; git-ignored). Deleting it removes the files; their messages
+then show "could not be saved".
 
 ## Progress
 
@@ -352,10 +404,17 @@ Done:
     shop keeps at least one owner, members join only by invite
 16. One owner per shop (hand over = new owner, old owner → admin);
     Disconnect a channel on the Channels page
+17. Telegram photos, videos, voice, stickers and files: saved in Cloudflare
+    R2, shown in the chat (photo full size on tap); staff can send a photo or
+    file with a caption
 
-Next step: no `[must-fix]` gaps are open. Options:
-- Put it online: hosted Supabase + deploy the Worker + Cloudflare Pages
-  (start by reviewing the `[later]` and `[go-live]` gaps)
+Next step: no `[must-fix]` gaps are open. Not going live yet: first make
+the inbox do what real shops need (user's choice, 2026-12-20). Options:
+- Other missing features the user will list
+- Facebook Page + Instagram channels, tested locally through the tunnel
+  (Meta app in Development mode, no review needed)
+- Later: put it online (hosted Supabase + Worker + Cloudflare Pages; start by
+  reviewing the `[later]` and `[go-live]` gaps)
 
 Later:
 - Facebook Page + Instagram channels (Meta webhooks in the Worker)

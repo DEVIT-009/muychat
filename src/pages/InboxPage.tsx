@@ -12,6 +12,7 @@ import {
   getConversations,
   listenToConversations,
   markConversationRead,
+  messagePreview,
   type ConversationChange,
   type ConversationSummary,
   type Message,
@@ -109,7 +110,7 @@ export default function InboxPage() {
       const updated: ConversationSummary = {
         ...chat,
         unread: 0,
-        lastMessageText: message.text,
+        lastMessageText: messagePreview(message),
         lastMessageSender: message.from,
         lastMessageAt: message.createdAt,
       }

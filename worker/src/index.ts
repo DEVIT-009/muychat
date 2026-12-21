@@ -6,14 +6,18 @@
 // POST /channels/disconnect          The app disconnects a channel (owner/admin).
 // POST /messages/send                The app sends a staff reply. We check the
 //                                    user, send it to Telegram, then save it.
+// POST /messages/send-file           The app sends a photo/file (form data).
+// GET  /files/:messageId             The app gets a message's photo/file, if
+//                                    the user can see that message.
 // POST /shops/invite                 Owner/admin invites someone by email.
 
-import { Bot, GrammyError, webhookCallback } from 'grammy'
+import { Bot, GrammyError, InputFile, webhookCallback } from 'grammy'
 import type { Message } from 'grammy/types'
-import { Hono } from 'hono'
+import { Hono, type Context } from 'hono'
 import { cors } from 'hono/cors'
 import type { Env } from './env'
-import { createAdminClient, getAppUser, getChannelSecret } from './supabase'
+import { cleanFileName, kindForUpload, MAX_FILE_SIZE, SAFE_IMAGE_TYPES } from './files'
+import { createAdminClient, getAppUser, getChannelSecret, type AppUser, type ChannelSecret } from './supabase'
 import {
   botFromSecret,
   isValidBotToken,
@@ -30,9 +34,9 @@ const app = new Hono<{ Bindings: Env }>()
 app.get('/', (c) => c.text('MuyChat worker is running'))
 
 // The browser app may call these from APP_ORIGIN only.
-for (const path of ['/messages/*', '/channels/*', '/shops/*']) {
+for (const path of ['/messages/*', '/channels/*', '/shops/*', '/files/*']) {
   app.use(path, (c, next) =>
-    cors({ origin: c.env.APP_ORIGIN, allowHeaders: ['authorization', 'content-type'], allowMethods: ['POST'] })(
+    cors({ origin: c.env.APP_ORIGIN, allowHeaders: ['authorization', 'content-type'], allowMethods: ['GET', 'POST'] })(
       c,
       next,
     ),
@@ -53,7 +57,7 @@ app.post('/telegram/webhook/:channelId', async (c) => {
 
   const bot = botFromSecret(secret)
   // Only private chats with the bot (not groups or channels).
-  bot.chatType('private').on('message', (ctx) => saveCustomerMessage(ctx, db))
+  bot.chatType('private').on('message', (ctx) => saveCustomerMessage(ctx, db, c.env.FILES, channelId))
 
   // Checks the secret header, then runs the handler above.
   return webhookCallback(bot, 'hono', { secretToken: secret.webhook_secret })(c)
@@ -217,9 +221,14 @@ app.post('/channels/disconnect', async (c) => {
 
 // ---------------------------------------------------------------------
 // Outgoing: staff reply in MuyChat → Telegram
-// Body: { conversationId, text }   Header: Authorization: Bearer <Supabase access token>
-// Answers { message: { id, sender, text, created_at } } or { error }.
+// POST /messages/send       JSON { conversationId, text }
+// POST /messages/send-file  form data: conversationId, file, caption (optional)
+// Header: Authorization: Bearer <Supabase access token>
+// Answers { message } (same fields as MESSAGE_FIELDS) or { error }.
 // ---------------------------------------------------------------------
+
+// The message fields the app reads.
+const MESSAGE_FIELDS = 'id, sender, text, created_at, kind, file_key, file_name, file_mime, file_size'
 
 type ConversationForSend = {
   id: string
@@ -228,21 +237,23 @@ type ConversationForSend = {
   channel: { id: string; type: string } | null
 }
 
-app.post('/messages/send', async (c) => {
-  const env = c.env
+type ChatForSend = {
+  conversation: ConversationForSend
+  customerId: string // the customer's Telegram id
+  channelId: string
+  secret: ChannelSecret
+}
 
-  // 1. Who is asking? (their Supabase login)
-  const user = await getAppUser(c)
-  if (!user) return c.json({ error: 'Please log in again.' }, 401)
+// Loads a chat the user may send to, with its bot. Returns an error response
+// if the chat is not theirs, or its channel can't send.
+async function loadChatForSend(
+  c: Context<{ Bindings: Env }>,
+  user: AppUser,
+  conversationId: string,
+): Promise<ChatForSend | Response> {
+  if (!UUID.test(conversationId)) return c.json({ error: 'Chat not found.' }, 404)
 
-  // 2. Check the input.
-  const body = (await c.req.json().catch(() => null)) as { conversationId?: unknown; text?: unknown } | null
-  const conversationId = typeof body?.conversationId === 'string' ? body.conversationId : ''
-  const text = typeof body?.text === 'string' ? body.text.trim() : ''
-  if (!conversationId || !text) return c.json({ error: 'Message is empty.' }, 400)
-  if (text.length > MAX_TEXT) return c.json({ error: `Message is too long (max ${MAX_TEXT} characters).` }, 400)
-
-  // 3. Load the chat AS THE USER: RLS only finds it if they work at that shop.
+  // Load the chat AS THE USER: RLS only finds it if they work at that shop.
   const { data, error } = await user.userDb
     .from('conversations')
     .select('id, shop_id, customer:customers(external_id), channel:channels(id, type)')
@@ -254,45 +265,67 @@ app.post('/messages/send', async (c) => {
     return c.json({ error: 'Chat not found.' }, 404)
   }
 
-  // 4. Only Telegram for now, and only connected channels (demo chats are not).
+  // Only Telegram for now, and only connected channels (demo chats are not).
   const { channel, customer } = conversation
   if (channel.type !== 'telegram') {
     return c.json({ error: `Sending to ${channel.type} is not supported yet.` }, 400)
   }
-  const db = createAdminClient(env)
-  const secret = await getChannelSecret(db, channel.id)
+  const secret = await getChannelSecret(createAdminClient(c.env), channel.id)
   if (!secret) {
     return c.json({ error: 'This Telegram channel is not connected, so the message cannot be sent.' }, 400)
   }
+  return { conversation, customerId: customer.external_id, channelId: channel.id, secret }
+}
 
-  // 5. Send to the customer on Telegram.
+// A readable answer when Telegram refuses to send.
+function telegramSendError(c: Context<{ Bindings: Env }>, err: unknown): Response {
+  if (err instanceof GrammyError && err.error_code === 403) {
+    return c.json({ error: 'The customer blocked the bot or deleted the chat, so they cannot get messages.' }, 422)
+  }
+  if (err instanceof GrammyError && err.error_code === 401) {
+    return c.json({ error: 'The bot token stopped working. Connect the bot again in Channels.' }, 422)
+  }
+  console.error('Telegram send failed', err)
+  const reason = err instanceof GrammyError ? err.description : 'network error'
+  return c.json({ error: `Telegram did not accept the message (${reason}).` }, 502)
+}
+
+app.post('/messages/send', async (c) => {
+  // 1. Who is asking? (their Supabase login)
+  const user = await getAppUser(c)
+  if (!user) return c.json({ error: 'Please log in again.' }, 401)
+
+  // 2. Check the input.
+  const body = (await c.req.json().catch(() => null)) as { conversationId?: unknown; text?: unknown } | null
+  const conversationId = typeof body?.conversationId === 'string' ? body.conversationId : ''
+  const text = typeof body?.text === 'string' ? body.text.trim() : ''
+  if (!conversationId || !text) return c.json({ error: 'Message is empty.' }, 400)
+  if (text.length > MAX_TEXT) return c.json({ error: `Message is too long (max ${MAX_TEXT} characters).` }, 400)
+
+  // 3. The chat must be theirs, with a connected bot.
+  const chat = await loadChatForSend(c, user, conversationId)
+  if (chat instanceof Response) return chat
+
+  // 4. Send to the customer on Telegram.
   let sent: Message.TextMessage
   try {
-    sent = await botFromSecret(secret).api.sendMessage(customer.external_id, text)
+    sent = await botFromSecret(chat.secret).api.sendMessage(chat.customerId, text)
   } catch (err) {
-    if (err instanceof GrammyError && err.error_code === 403) {
-      return c.json({ error: 'The customer blocked the bot or deleted the chat, so they cannot get messages.' }, 422)
-    }
-    if (err instanceof GrammyError && err.error_code === 401) {
-      return c.json({ error: 'The bot token stopped working. Connect the bot again in Channels.' }, 422)
-    }
-    console.error('Telegram sendMessage failed', err)
-    const reason = err instanceof GrammyError ? err.description : 'network error'
-    return c.json({ error: `Telegram did not accept the message (${reason}).` }, 502)
+    return telegramSendError(c, err)
   }
 
-  // 6. Save it (service role; we already checked the user above).
-  const { data: saved, error: saveError } = await db
+  // 5. Save it (service role; we already checked the user above).
+  const { data: saved, error: saveError } = await createAdminClient(c.env)
     .from('messages')
     .insert({
-      shop_id: conversation.shop_id,
-      conversation_id: conversation.id,
+      shop_id: chat.conversation.shop_id,
+      conversation_id: chat.conversation.id,
       sender: 'shop',
       sender_user_id: user.userId,
       text,
       external_id: String(sent.message_id),
     })
-    .select('id, sender, text, created_at')
+    .select(MESSAGE_FIELDS)
     .single()
 
   if (saveError) {
@@ -300,6 +333,128 @@ app.post('/messages/send', async (c) => {
     return c.json({ error: 'The message was sent, but could not be saved. Reload the page.' }, 500)
   }
   return c.json({ message: saved })
+})
+
+const MAX_CAPTION = 1024 // Telegram's limit for a photo/file caption
+
+app.post('/messages/send-file', async (c) => {
+  const user = await getAppUser(c)
+  if (!user) return c.json({ error: 'Please log in again.' }, 401)
+
+  // 1. Check the input.
+  const form = await c.req.formData().catch(() => null)
+  const conversationId = form?.get('conversationId')
+  const file = form?.get('file')
+  const captionValue = form?.get('caption')
+  const caption = typeof captionValue === 'string' ? captionValue.trim() : ''
+  if (typeof conversationId !== 'string' || !(file instanceof File)) {
+    return c.json({ error: 'Please choose a file.' }, 400)
+  }
+  if (file.size === 0) return c.json({ error: 'This file is empty.' }, 400)
+  if (file.size > MAX_FILE_SIZE) return c.json({ error: 'The file is too big (max 20 MB).' }, 400)
+  if (caption.length > MAX_CAPTION) {
+    return c.json({ error: `The caption is too long (max ${MAX_CAPTION} characters).` }, 400)
+  }
+
+  // 2. The chat must be theirs, with a connected bot.
+  const chat = await loadChatForSend(c, user, conversationId)
+  if (chat instanceof Response) return chat
+
+  // 3. Send to the customer on Telegram.
+  const name = cleanFileName(file.name)
+  const mime = file.type || 'application/octet-stream'
+  const kind = kindForUpload(mime, file.size)
+  const bytes = new Uint8Array(await file.arrayBuffer())
+  const api = botFromSecret(chat.secret).api
+  const input = new InputFile(bytes, name)
+  const options = caption ? { caption } : {}
+  let sent: Message
+  try {
+    if (kind === 'photo') sent = await api.sendPhoto(chat.customerId, input, options)
+    else if (kind === 'video') sent = await api.sendVideo(chat.customerId, input, options)
+    else if (kind === 'audio') sent = await api.sendAudio(chat.customerId, input, options)
+    else sent = await api.sendDocument(chat.customerId, input, options)
+  } catch (err) {
+    return telegramSendError(c, err)
+  }
+
+  // 4. Keep our own copy in R2. If that fails the customer still got it, so
+  //    we save the message anyway (the app shows "file not available").
+  let fileKey: string | null = `uploads/${chat.channelId}/${crypto.randomUUID()}`
+  try {
+    await c.env.FILES.put(fileKey, bytes, { httpMetadata: { contentType: mime } })
+  } catch (err) {
+    console.error('Sent to Telegram but could not save the file in R2', err)
+    fileKey = null
+  }
+
+  // 5. Save the message (service role; we already checked the user above).
+  const { data: saved, error: saveError } = await createAdminClient(c.env)
+    .from('messages')
+    .insert({
+      shop_id: chat.conversation.shop_id,
+      conversation_id: chat.conversation.id,
+      sender: 'shop',
+      sender_user_id: user.userId,
+      text: caption || null,
+      external_id: String(sent.message_id),
+      kind,
+      file_key: fileKey,
+      file_name: name,
+      file_mime: mime.slice(0, 255),
+      file_size: file.size,
+    })
+    .select(MESSAGE_FIELDS)
+    .single()
+
+  if (saveError) {
+    console.error('Sent to Telegram but could not save', saveError)
+    return c.json({ error: 'The file was sent, but could not be saved. Reload the page.' }, 500)
+  }
+  return c.json({ message: saved })
+})
+
+// ---------------------------------------------------------------------
+// Get a message's photo/file.
+// GET /files/:messageId   Header: Authorization: Bearer <Supabase access token>
+// The message is loaded AS THE USER, so RLS only finds it if they work at
+// that shop. Answers the file, or { error }.
+// ---------------------------------------------------------------------
+
+app.get('/files/:messageId', async (c) => {
+  const user = await getAppUser(c)
+  if (!user) return c.json({ error: 'Please log in again.' }, 401)
+
+  const messageId = c.req.param('messageId')
+  if (!UUID.test(messageId)) return c.json({ error: 'File not found.' }, 404)
+
+  const { data, error } = await user.userDb
+    .from('messages')
+    .select('kind, file_key, file_mime')
+    .eq('id', messageId)
+    .maybeSingle()
+  if (error) return c.json({ error: error.message }, 500)
+  const row = data as { kind: string; file_key: string | null; file_mime: string | null } | null
+  if (!row?.file_key) return c.json({ error: 'File not found.' }, 404)
+
+  const object = await c.env.FILES.get(row.file_key)
+  if (!object) return c.json({ error: 'File not found.' }, 404)
+
+  // Pictures, video and audio play in the page. Anything else (or an image
+  // type that could run scripts, like SVG) is sent as a plain download.
+  const mime = row.file_mime ?? 'application/octet-stream'
+  const playable =
+    (row.kind === 'photo' || row.kind === 'sticker') ? SAFE_IMAGE_TYPES.includes(mime)
+    : row.kind === 'video' ? mime.startsWith('video/')
+    : row.kind === 'voice' || row.kind === 'audio' ? mime.startsWith('audio/')
+    : false
+  // c.body (not new Response) so the CORS middleware's headers are kept.
+  return c.body(object.body, 200, {
+    'content-type': playable ? mime : 'application/octet-stream',
+    'content-length': String(object.size),
+    'cache-control': 'private, max-age=3600',
+    'x-content-type-options': 'nosniff',
+  })
 })
 
 // ---------------------------------------------------------------------
