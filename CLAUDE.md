@@ -50,7 +50,8 @@ Current (installed):
 - Supabase, running locally in Docker via Supabase CLI 3.6. Email/password login
   via Supabase Auth (`@supabase/supabase-js`). Realtime for live chats.
 - `worker/`: Cloudflare Worker (wrangler) with Hono + grammY for the Telegram
-  bot. Separate package with its own `package.json` (run pnpm inside `worker/`).
+  bot, plus Facebook Page webhooks (Messenger Platform, Graph API v24.0, plain
+  fetch). Separate package with its own `package.json` (run pnpm inside `worker/`).
 - Cloudflare R2 (bucket `muychat-files`, binding `FILES`) for chat photos,
   videos, voice and files. `pnpm dev` in `worker/` uses a fake local bucket
   in `worker/.wrangler/` (no account needed).
@@ -58,7 +59,7 @@ Current (installed):
 Planned:
 - more tables
 - TanStack Query, Zustand, React Hook Form + Zod
-- Meta (Facebook / Instagram) webhooks in the same Worker
+- Instagram webhooks in the same Worker
 - Cloudflare Pages for hosting
 
 ## Project layout
@@ -68,8 +69,8 @@ Planned:
                         checks, report); scripts/open-gaps.sh lists open gaps
 src/
   main.tsx              AuthProvider + routes: / → /inbox, /login,
-                        /inbox, /team, /channels, /set-password, /create-shop
-                        (protected), * → /inbox
+                        /inbox, /team, /channels, /channels/facebook,
+                        /set-password, /create-shop (protected), * → /inbox
   index.css             Tailwind + shadcn theme
   vite-env.d.ts         types for VITE_SUPABASE_* and VITE_WORKER_URL env values
   pages/
@@ -86,8 +87,12 @@ src/
     SetPasswordPage.tsx  opened from the invite email link (already logged in
                         by the link); choose a password → /inbox
     ChannelsPage.tsx    lists the shop's channels (Connected / Not connected);
-                        owners/admins paste a Telegram bot token to connect,
-                        or Disconnect a connected one
+                        owners/admins: "Continue with Facebook" (Page), paste
+                        a Telegram bot token, or Disconnect a connected one
+    FacebookConnectPage.tsx  /channels/facebook: Facebook sends the person
+                        back here (?code&state, or ?error = cancelled); checks
+                        the state, lists the shared Pages, Connect one →
+                        back to /channels. The code works once (ref guard)
     InboxPage.tsx       no shop → /create-shop; header: ShopSwitcher, user email,
                         Team, Channels, Log out; invite banner (MyInvites)
                         under the header (Join → opens that shop);
@@ -99,7 +104,9 @@ src/
     ChatPanel.tsx       loads + shows messages, send box (sends via the Worker,
                         shows its error if sending fails); paperclip = attach
                         one photo/file (max 20 MB), the text becomes its
-                        caption; render with key=id
+                        caption; text limits per channel (CHANNEL_INFO);
+                        "Sent from Facebook" on replies sent outside MuyChat;
+                        render with key=id
     MessageAttachment.tsx  photo/sticker (tap = full size in a Dialog), video,
                         voice/audio players, other files = download button;
                         "could not be saved" note when the file is missing
@@ -121,7 +128,11 @@ src/
                         (saved per user in localStorage, falls back to the
                         first shop), switchShop, reload; saveCurrentShopId.
                         Inbox, Team and Channels all use it
-    channels.ts         getChannels(shopId), connectTelegram(shopId, token)
+    channels.ts         getChannels(shopId), connectTelegram(shopId, token),
+                        disconnectChannel; Facebook: startFacebookConnect
+                        (random state in sessionStorage → Facebook login),
+                        readFacebookLogin, clearFacebookLogin,
+                        getFacebookPages, connectFacebookPage
     team.ts             getMembers, getPendingInvites, inviteMember (via Worker),
                         cancelInvite, removeMember, changeRole, getMyInvites,
                         acceptInvite,
@@ -135,8 +146,10 @@ src/
     inbox.ts            getConversations, getMessages, sendMessage (POST to
                         VITE_WORKER_URL/messages/send with the user's token),
                         sendFile, messagePreview (chat list text for a message),
-                        markConversationRead, time formatting, CHANNEL_INFO,
-                        Realtime: listenToConversations, listenToMessages
+                        markConversationRead, time formatting, CHANNEL_INFO
+                        (label + maxText/maxCaption per channel), Realtime:
+                        listenToConversations, listenToMessages (new and
+                        changed messages)
     utils.ts            cn() helper
 supabase/
   config.jsonc          local Supabase config (auth site_url = http://localhost:5173,
@@ -156,21 +169,54 @@ worker/
                           first copied to R2 (key telegram/<channel>/<file
                           unique id>); over 20 MB or a failed download → saved
                           without the file (never blocks the chat)
+                        GET /meta/webhook → Meta's one-time check (hub.verify_token
+                          = META_VERIFY_TOKEN, answers hub.challenge)
+                        POST /meta/webhook → all Facebook Pages of our Meta app;
+                          checks X-Hub-Signature-256 with META_APP_SECRET, finds
+                          the channel by Page id (unknown/disconnected → ignored),
+                          saves customer messages. Echoes (the Page's own
+                          replies): from our Meta app (bot_info.app_id) →
+                          skipped (already saved); from Facebook's own apps →
+                          receive_page_echo (shop message, no staff). Several
+                          photos in one message → one chat message each
+                          (external_id mid, mid:1, …); files copied to R2
+                          (key facebook/<channel>/<mid>). New customers' names
+                          come from the Graph API ("Facebook user" if that fails)
                         POST /channels/telegram/connect {shopId, token} → owner/
                           admin only; getMe, find/create channel (one bot = one
                           shop), save secret, setWebhook, set connected_at
+                        POST /channels/facebook/login-url {shopId, state} →
+                          owner/admin; Facebook login address (scope list, or
+                          config_id if META_LOGIN_CONFIG_ID is set); comes back
+                          to APP_ORIGIN/channels/facebook
+                        POST /channels/facebook/pages {shopId, code} → owner/
+                          admin; code → long-lived user token (app secret),
+                          checks permissions, lists /me/accounts. Answers the
+                          Pages (no tokens) + a sealed ticket (AES-GCM, key from
+                          META_APP_SECRET, 15 min, bound to user + shop)
+                        POST /channels/facebook/connect {shopId, ticket, pageId}
+                          → owner/admin; opens the ticket, gets the Page token,
+                          find/create channel (one Page = one shop), save
+                          secret (app_id = META_APP_ID), subscribe messages +
+                          message_echoes, set connected_at
                         POST /channels/disconnect {channelId} → owner/admin
-                          only (channel loaded AS the user); deleteWebhook
-                          (errors ignored), delete the secret, connected_at =
+                          only (channel loaded AS the user); deleteWebhook /
+                          Facebook unsubscribe (errors ignored), delete the secret, connected_at =
                           null. Chats stay; reconnect with the same token
                         POST /messages/send {conversationId, text} + Bearer token
                           → checks login, loads the chat AS the user (RLS =
-                          membership check), sends with the bot, then saves with
-                          the service role (external_id = Telegram message id).
-                          Uses the channel's token from channel_secrets.
+                          membership check), sends with the bot (Telegram) or
+                          the Send API (Facebook, max 2000 chars, Page token),
+                          then saves with the service role (upsert on
+                          external_id = platform message id, so an echo saved
+                          first becomes the staff member's message).
+                          Facebook errors: 24-hour window, person unavailable,
+                          token expired → readable messages.
                         POST /messages/send-file (form data: conversationId,
                           file, caption) → same checks; sends as photo/video/
-                          audio/document, keeps a copy in R2 (uploads/...)
+                          audio/document (Facebook: image/video/audio/file
+                          attachment, then the caption as a 2nd text message),
+                          keeps a copy in R2 (uploads/...)
                         GET /files/:messageId + Bearer token → loads the message
                           AS the user (RLS), returns the file from R2. Only safe
                           image/video/audio types keep their type; everything
@@ -183,10 +229,17 @@ worker/
                         CORS: only APP_ORIGIN. Errors come back as {error}.
   src/env.ts, supabase.ts, telegram.ts  Env type, Supabase helpers, bot helpers
   src/files.ts          find the file in a Telegram message, copy it to R2,
-                        20 MB limit, upload kind, safe file names
+                        copyUrlToR2 (download a link into R2), 20 MB limit,
+                        upload kind, safe file names
+  src/facebook.ts       Meta signature check, save Facebook Page messages and
+                        echoes, customer name lookup, Send API (text, file),
+                        facebookSendError, unsubscribePage
+  src/facebook-connect.ts  "Continue with Facebook": login URL, code → token,
+                        permissions check, Page list, sealed ticket, connectPage
   scripts/set-public-url.mjs  `pnpm tunnel <https-url>`: saves
                         WORKER_PUBLIC_URL in .dev.vars and re-points every
-                        connected bot's webhook to it (bot tokens live in the DB)
+                        connected bot's webhook to it (bot tokens live in the DB);
+                        prints the URL to paste in the Meta app
   wrangler.jsonc        Worker config (incl. the R2 bucket binding)
   .dev.vars             local secrets (git-ignored); template: .dev.vars.example
   worker-configuration.d.ts  generated by `pnpm types`
@@ -297,6 +350,19 @@ Migration `20261220153318_message_files.sql`:
 - `receive_customer_message(...)` takes the file details too (extra
   parameters with defaults). The files themselves are in R2, not the database.
 
+Migration `20261221055336_facebook_page_channels.sql`: `channel_secrets` is
+shared by all channel types. Facebook: `bot_token` = Page access token,
+`webhook_secret` = null (now nullable; Meta signs with the app secret instead),
+`bot_info` = `{ id, name, app_id }` of the Page. The Telegram webhook refuses
+channels without a webhook secret.
+
+Migration `20261226133916_facebook_page_echoes.sql`:
+`receive_page_echo(...)` (same parameters as `receive_customer_message`):
+saves a reply the Page sent outside MuyChat as a shop message with
+`sender_user_id = null`; creates the customer/chat if new (never renames),
+skips duplicates. Service role only. In the app, a shop message with no staff
+member = "Sent from Facebook" (all MuyChat replies have a staff id).
+
 Invite emails locally: open Mailpit http://127.0.0.1:54324. The link logs the
 person in and opens /set-password. Re-inviting someone who never set a password
 sends a new email.
@@ -318,6 +384,9 @@ When one is fixed, delete its line and mention the fix in Progress.
   (nothing deletes them yet; nobody can see them, they only use space).
 - [ ] `[later]` If downloading a customer's file from Telegram fails (network
   error), the message is saved without it and it is not tried again.
+- [ ] `[later]` Facebook replies are only allowed within 24 hours of the
+  customer's last message (MuyChat shows Facebook's refusal). Longer needs the
+  HUMAN_AGENT tag (7 days), which needs Meta app review.
 - [ ] `[go-live]` Create the R2 bucket online: `wrangler r2 bucket create
   muychat-files` (in `worker/`) before the first deploy.
 - [ ] `[go-live]` Supabase's built-in email sender has a low hourly limit on the
@@ -370,6 +439,27 @@ If bot messages stop arriving, the tunnel address is usually dead: Telegram's
 `getWebhookInfo` then shows error 530 and `pending_update_count` > 0 (it keeps
 waiting messages up to 24 h and delivers them once the address is fixed).
 
+Testing a Facebook Page locally (Meta app ID 1798721974535251, in
+Development mode: only people with a role in the app can log in, message the
+Page and reach the webhook):
+1. `worker/.dev.vars`: `META_APP_ID`, `META_APP_SECRET` (Meta app → App
+   settings → Basic), `META_VERIFY_TOKEN` (any random text), optional
+   `META_LOGIN_CONFIG_ID`. Restart the Worker after changes.
+2. Meta app (https://developers.facebook.com/apps → the app → Use cases →
+   Messenger → Customize): permissions `pages_show_list`, `pages_messaging`,
+   `pages_manage_metadata`, `pages_read_engagement`, `business_management`.
+3. Facebook Login (or Facebook Login for Business) → Settings: Valid OAuth
+   Redirect URIs `http://localhost:5173/channels/facebook`. Login for Business
+   needs a configuration (User access token, the permissions above); put its
+   ID in META_LOGIN_CONFIG_ID.
+4. Messenger API settings → Webhooks: Callback URL `<tunnel URL>/meta/webhook`,
+   Verify token = META_VERIFY_TOKEN, fields `messages` and `message_echoes`.
+   Update the Callback URL each time the tunnel URL changes (`pnpm tunnel`
+   prints it).
+5. App: Channels → Continue with Facebook → tick the Page → Connect.
+6. Message the Page from your Facebook account → it appears in the Inbox;
+   replies from MuyChat arrive in Messenger.
+
 Local dev needs 3 terminals: `pnpm dev` (app), `pnpm dev` in `worker/`, and
 cloudflared. `pnpm tunnel` is a one-off command (run it in the Worker terminal:
 stop the Worker, run it, start the Worker again). Supabase runs in Docker.
@@ -407,17 +497,25 @@ Done:
 17. Telegram photos, videos, voice, stickers and files: saved in Cloudflare
     R2, shown in the chat (photo full size on tap); staff can send a photo or
     file with a caption
+18. Facebook Page Part A: the Worker receives Page messages (text, photos,
+    stickers, video, voice, files, shared links) from Meta's webhook and saves
+    them; dev script `pnpm fb-page` connects a Page; Disconnect works for Pages
+    (tested end to end with a real Page)
+19. Facebook Page Part B: staff reply to Messenger from MuyChat (text, photo,
+    file; caption as a 2nd message), readable Facebook errors (24-hour rule);
+    replies sent from Facebook's own apps show in MuyChat as "Sent from
+    Facebook" (fixed the echo gap)
+20. Facebook Page Part C: "Continue with Facebook" on the Channels page
+    (Facebook Login, pick a Page, Connect); Page tokens never reach the
+    browser. Replaced the `pnpm fb-page` dev script
 
-Next step: no `[must-fix]` gaps are open. Not going live yet: first make
-the inbox do what real shops need (user's choice, 2026-12-20). Options:
-- Other missing features the user will list
-- Facebook Page + Instagram channels, tested locally through the tunnel
-  (Meta app in Development mode, no review needed)
-- Later: put it online (hosted Supabase + Worker + Cloudflare Pages; start by
-  reviewing the `[later]` and `[go-live]` gaps)
+Next step: Instagram channel (Instagram professional account linked to the
+Page; Instagram messaging webhooks in the same Worker). Not going live yet (user's choice, 2026-12-20).
+Later: put it online (hosted Supabase + Worker + Cloudflare Pages; start by
+reviewing the `[later]` and `[go-live]` gaps).
 
 Later:
-- Facebook Page + Instagram channels (Meta webhooks in the Worker)
+- Instagram channel (Meta webhooks in the Worker)
 - Team features (assign chats, notes, tags), then KHQR payments
 
 Repository: https://github.com/DEVIT-009/muychat

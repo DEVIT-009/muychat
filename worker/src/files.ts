@@ -125,3 +125,38 @@ export function cleanFileName(name: string): string {
   const cleaned = base.replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 255)
   return cleaned || 'file'
 }
+
+// Downloads a file from a link (e.g. a Facebook attachment) and saves it in
+// R2 under `key`. Returns its size and type, or null if it is over 20 MB or
+// the download failed (the message is then saved without the file).
+export async function copyUrlToR2(
+  bucket: R2Bucket,
+  url: string,
+  key: string,
+  fallbackMime: string,
+): Promise<{ size: number; mime: string } | null> {
+  try {
+    // Already saved (Meta sent the same message again).
+    const existing = await bucket.head(key)
+    if (existing) return { size: existing.size, mime: existing.httpMetadata?.contentType ?? fallbackMime }
+
+    if (!url.startsWith('https://')) return null
+    const res = await fetch(url)
+    if (!res.ok) throw new Error(`download answered ${res.status}`)
+    const announced = Number(res.headers.get('content-length') ?? 0)
+    if (announced > MAX_FILE_SIZE) {
+      await res.body?.cancel()
+      return null
+    }
+    const bytes = await res.arrayBuffer()
+    if (bytes.byteLength > MAX_FILE_SIZE) return null
+
+    const type = res.headers.get('content-type')?.split(';')[0].trim().toLowerCase()
+    const mime = type && type !== 'application/octet-stream' ? type : fallbackMime
+    await bucket.put(key, bytes, { httpMetadata: { contentType: mime } })
+    return { size: bytes.byteLength, mime }
+  } catch (err) {
+    console.error('Could not copy file to R2', err)
+    return null
+  }
+}

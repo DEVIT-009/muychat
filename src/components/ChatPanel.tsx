@@ -18,8 +18,6 @@ import {
 import { formatFileSize, MAX_FILE_SIZE } from '@/lib/files'
 import { cn } from '@/lib/utils'
 
-const MAX_CAPTION = 1024 // Telegram's limit for a photo/file caption
-
 type Props = {
   conversation: ConversationSummary
   onBack: () => void
@@ -70,8 +68,9 @@ export default function ChatPanel({ conversation, onBack, onSent }: Props) {
     setFile(chosen)
   }
 
+  const { maxText, maxCaption } = CHANNEL_INFO[conversation.channel]
   const trimmed = text.trim()
-  const tooLong = file !== null && trimmed.length > MAX_CAPTION
+  const tooLong = file !== null && trimmed.length > maxCaption
   const canSend = (file !== null || trimmed !== '') && !tooLong && !sending
 
   async function handleSubmit(e: FormEvent) {
@@ -127,6 +126,7 @@ export default function ChatPanel({ conversation, onBack, onSent }: Props) {
                 <p className={cn('whitespace-pre-wrap break-words', m.kind !== 'text' && 'mt-1')}>{m.text}</p>
               )}
               <p className={cn('mt-1 text-right text-[10px]', m.from === 'shop' ? 'text-blue-100' : 'text-slate-400')}>
+                {m.sentOutside && `Sent from ${CHANNEL_INFO[conversation.channel].label} · `}
                 {formatMessageTime(m.createdAt)}
               </p>
             </div>
@@ -155,7 +155,7 @@ export default function ChatPanel({ conversation, onBack, onSent }: Props) {
       )}
       {tooLong && (
         <p className="bg-white px-3 pt-2 text-sm text-red-600">
-          A caption can be at most {MAX_CAPTION} characters.
+          A caption can be at most {maxCaption} characters.
         </p>
       )}
       <form onSubmit={handleSubmit} className={cn('flex gap-2 bg-white p-3', !file && 'border-t')}>
@@ -174,7 +174,7 @@ export default function ChatPanel({ conversation, onBack, onSent }: Props) {
           value={text}
           onChange={(e) => setText(e.target.value)}
           placeholder={file ? 'Add a caption…' : 'Type a message…'}
-          maxLength={4096}
+          maxLength={maxText}
         />
         <Button type="submit" disabled={!canSend}>
           <Send /> {sending ? 'Sending…' : 'Send'}

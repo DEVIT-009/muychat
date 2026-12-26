@@ -31,9 +31,9 @@ export async function getAppUser(c: Context<{ Bindings: Env }>): Promise<AppUser
 }
 
 export type ChannelSecret = {
-  bot_token: string
-  webhook_secret: string
-  bot_info: unknown
+  bot_token: string // Telegram: bot token. Facebook: Page access token.
+  webhook_secret: string | null // Telegram only (Facebook: null)
+  bot_info: unknown // Telegram: getMe result. Facebook: { id, name } of the Page.
 }
 
 export async function getChannelSecret(db: SupabaseClient, channelId: string): Promise<ChannelSecret | null> {

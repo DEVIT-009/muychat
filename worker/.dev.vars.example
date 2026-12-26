@@ -11,3 +11,13 @@ APP_ORIGIN=http://localhost:5173
 # Public https address of this Worker (Telegram sends webhooks here).
 # Local: the cloudflared tunnel address. Set it with `pnpm tunnel <url>`.
 WORKER_PUBLIC_URL=
+
+# Facebook Pages (Meta app → App settings → Basic): META_APP_ID = App ID,
+# META_APP_SECRET = App secret. META_VERIFY_TOKEN: any random text you choose;
+# type the same text in the Meta app's webhook settings (Verify token).
+# META_LOGIN_CONFIG_ID: only if your app uses "Facebook Login for Business"
+# (Configurations → the configuration's ID). Leave empty for Facebook Login.
+META_APP_ID=
+META_APP_SECRET=
+META_VERIFY_TOKEN=
+META_LOGIN_CONFIG_ID=

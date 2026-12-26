@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react'
-import { Link, Navigate } from 'react-router'
+import { Link, Navigate, useLocation } from 'react-router'
 import { ArrowLeft } from 'lucide-react'
 import ChannelBadge from '@/components/ChannelBadge'
 import ConfirmDialog from '@/components/ConfirmDialog'
@@ -8,7 +8,13 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { useCurrentShop } from '@/lib/current-shop'
-import { connectTelegram, disconnectChannel, getChannels, type ShopChannel } from '@/lib/channels'
+import {
+  connectTelegram,
+  disconnectChannel,
+  getChannels,
+  startFacebookConnect,
+  type ShopChannel,
+} from '@/lib/channels'
 import { CHANNEL_INFO } from '@/lib/inbox'
 
 function errorText(err: unknown, fallback: string) {
@@ -31,6 +37,11 @@ export default function ChannelsPage() {
   // Channel waiting for "Disconnect" in the pop-up (kept while it fades out).
   const [toDisconnect, setToDisconnect] = useState<ShopChannel | null>(null)
   const [confirmOpen, setConfirmOpen] = useState(false)
+  // Facebook: set after coming back from FacebookConnectPage.
+  const location = useLocation()
+  const facebookConnected = (location.state as { connected?: string } | null)?.connected ?? null
+  const [facebookStarting, setFacebookStarting] = useState(false)
+  const [facebookError, setFacebookError] = useState<string | null>(null)
 
   // The shop picked in the Inbox.
   useEffect(() => {
@@ -55,6 +66,18 @@ export default function ChannelsPage() {
       setConnectError(errorText(err, 'Could not connect the bot.'))
     } finally {
       setConnecting(false)
+    }
+  }
+
+  async function handleFacebook() {
+    if (!shop) return
+    setFacebookStarting(true)
+    setFacebookError(null)
+    try {
+      await startFacebookConnect(shop.id) // leaves the page on success
+    } catch (err) {
+      setFacebookError(errorText(err, 'Could not open Facebook.'))
+      setFacebookStarting(false)
     }
   }
 
@@ -146,6 +169,36 @@ export default function ChannelsPage() {
           </CardContent>
         </Card>
 
+        {canManage && (
+          <Card>
+            <CardHeader>
+              <CardTitle>Connect a Facebook Page</CardTitle>
+              <CardDescription>Messenger chats with your Page come into this inbox.</CardDescription>
+            </CardHeader>
+            <CardContent className="flex flex-col gap-3">
+              <ol className="list-decimal space-y-1 pl-5 text-sm text-slate-600">
+                <li>Log in with the Facebook account that manages your Page.</li>
+                <li>When Facebook asks, tick your Page and allow everything MuyChat asks for.</li>
+                <li>Back here, pick the Page to connect.</li>
+              </ol>
+              {facebookError && <p className="text-sm text-red-600">{facebookError}</p>}
+              {facebookConnected && (
+                <p className="text-sm text-green-700">
+                  ✓ {facebookConnected} is connected. Send your Page a message on Messenger to try it.
+                </p>
+              )}
+              <Button
+                onClick={handleFacebook}
+                disabled={facebookStarting}
+                className="bg-[#1877F2] text-white hover:bg-[#1877F2]/90"
+              >
+                <ChannelBadge channel="facebook" className="fill-white" />
+                {facebookStarting ? 'Opening Facebook…' : 'Continue with Facebook'}
+              </Button>
+            </CardContent>
+          </Card>
+        )}
+
         {canManage ? (
           <Card>
             <CardHeader>
@@ -194,7 +247,7 @@ export default function ChannelsPage() {
         open={confirmOpen}
         onClose={() => setConfirmOpen(false)}
         title={`Disconnect ${toDisconnect?.name ?? 'this channel'}?`}
-        description="New messages stop coming in and your team can't reply. Old chats stay. You can connect it again later with its token."
+        description="New messages stop coming in and your team can't reply. Old chats stay. You can connect it again later."
         confirmLabel="Disconnect"
         destructive
         onConfirm={() => (toDisconnect ? handleDisconnect(toDisconnect) : undefined)}

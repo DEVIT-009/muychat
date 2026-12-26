@@ -6,6 +6,7 @@ import AuthProvider from '@/components/AuthProvider'
 import ProtectedRoute from '@/components/ProtectedRoute'
 import ChannelsPage from '@/pages/ChannelsPage'
 import CreateShopPage from '@/pages/CreateShopPage'
+import FacebookConnectPage from '@/pages/FacebookConnectPage'
 import InboxPage from '@/pages/InboxPage'
 import LoginPage from '@/pages/LoginPage'
 import SetPasswordPage from '@/pages/SetPasswordPage'
@@ -27,6 +28,14 @@ const router = createBrowserRouter([
     element: (
       <ProtectedRoute>
         <ChannelsPage />
+      </ProtectedRoute>
+    ),
+  },
+  {
+    path: '/channels/facebook',
+    element: (
+      <ProtectedRoute>
+        <FacebookConnectPage />
       </ProtectedRoute>
     ),
   },

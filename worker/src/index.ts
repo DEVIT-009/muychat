@@ -2,10 +2,16 @@
 //
 // POST /telegram/webhook/:channelId  Telegram sends each new message of that
 //                                    channel's bot here. We save it.
+// GET  /meta/webhook                 Meta checks our webhook address once.
+// POST /meta/webhook                 Meta sends Facebook Page messages here.
 // POST /channels/telegram/connect    The app connects a shop's bot (owner/admin).
+// POST /channels/facebook/login-url  Facebook login address (owner/admin).
+// POST /channels/facebook/pages      After Facebook login: the person's Pages.
+// POST /channels/facebook/connect    Connect one of those Pages (owner/admin).
 // POST /channels/disconnect          The app disconnects a channel (owner/admin).
 // POST /messages/send                The app sends a staff reply. We check the
-//                                    user, send it to Telegram, then save it.
+//                                    user, send it to Telegram / Messenger,
+//                                    then save it.
 // POST /messages/send-file           The app sends a photo/file (form data).
 // GET  /files/:messageId             The app gets a message's photo/file, if
 //                                    the user can see that message.
@@ -16,6 +22,29 @@ import type { Message } from 'grammy/types'
 import { Hono, type Context } from 'hono'
 import { cors } from 'hono/cors'
 import type { Env } from './env'
+import {
+  checkPermissions,
+  connectPage,
+  ConnectError,
+  getPages,
+  loginUrl,
+  metaSettings,
+  openTicket,
+  pageChoices,
+  sealTicket,
+  tokenFromCode,
+} from './facebook-connect'
+import {
+  FACEBOOK_MAX_TEXT,
+  facebookSendError,
+  getFacebookChannel,
+  isValidMetaSignature,
+  saveFacebookMessage,
+  sendFacebookFile,
+  sendFacebookText,
+  unsubscribePage,
+  type MetaWebhookBody,
+} from './facebook'
 import { cleanFileName, kindForUpload, MAX_FILE_SIZE, SAFE_IMAGE_TYPES } from './files'
 import { createAdminClient, getAppUser, getChannelSecret, type AppUser, type ChannelSecret } from './supabase'
 import {
@@ -53,7 +82,8 @@ app.post('/telegram/webhook/:channelId', async (c) => {
 
   const db = createAdminClient(c.env)
   const secret = await getChannelSecret(db, channelId)
-  if (!secret) return c.text('Not found', 404)
+  // No webhook secret = not a Telegram channel (e.g. a Facebook Page).
+  if (!secret?.webhook_secret) return c.text('Not found', 404)
 
   const bot = botFromSecret(secret)
   // Only private chats with the bot (not groups or channels).
@@ -61,6 +91,61 @@ app.post('/telegram/webhook/:channelId', async (c) => {
 
   // Checks the secret header, then runs the handler above.
   return webhookCallback(bot, 'hono', { secretToken: secret.webhook_secret })(c)
+})
+
+// ---------------------------------------------------------------------
+// Incoming: Facebook Page (Messenger) → MuyChat
+// One address for all Pages; the Page id in each entry tells us the channel.
+// ---------------------------------------------------------------------
+
+// Meta calls this once when the webhook address is saved in the Meta app.
+app.get('/meta/webhook', (c) => {
+  const token = c.env.META_VERIFY_TOKEN
+  if (token && c.req.query('hub.mode') === 'subscribe' && c.req.query('hub.verify_token') === token) {
+    return c.text(c.req.query('hub.challenge') ?? '')
+  }
+  return c.text('Forbidden', 403)
+})
+
+app.post('/meta/webhook', async (c) => {
+  const appSecret = c.env.META_APP_SECRET
+  if (!appSecret) {
+    console.error('META_APP_SECRET is not set: Facebook messages are refused')
+    return c.text('Not configured', 500)
+  }
+
+  // 1. Only Meta knows the app secret, so a valid signature proves it's them.
+  const raw = await c.req.arrayBuffer()
+  if (!(await isValidMetaSignature(raw, c.req.header('x-hub-signature-256'), appSecret))) {
+    return c.text('Bad signature', 401)
+  }
+
+  let body: MetaWebhookBody
+  try {
+    body = JSON.parse(new TextDecoder().decode(raw)) as MetaWebhookBody
+  } catch {
+    return c.text('Bad JSON', 400)
+  }
+  // Instagram comes later; other objects are ignored.
+  if (body.object !== 'page') return c.text('ok')
+
+  // 2. Save each customer message, in order. If saving fails we answer 500
+  //    and Meta sends it again later (duplicates are skipped).
+  const db = createAdminClient(c.env)
+  try {
+    for (const entry of body.entry ?? []) {
+      if (!entry.id || !entry.messaging?.length) continue
+      const channel = await getFacebookChannel(db, entry.id)
+      if (!channel) continue // unknown or disconnected Page
+      for (const event of entry.messaging) {
+        await saveFacebookMessage(db, c.env.FILES, channel, event)
+      }
+    }
+  } catch (err) {
+    console.error('Facebook webhook failed', err)
+    return c.text('Error', 500)
+  }
+  return c.text('ok')
 })
 
 // ---------------------------------------------------------------------
@@ -165,11 +250,100 @@ app.post('/channels/telegram/connect', async (c) => {
 })
 
 // ---------------------------------------------------------------------
+// Connect a Facebook Page to a shop (see facebook-connect.ts for the steps).
+// All three: Header Authorization: Bearer <Supabase access token>, owner/admin
+// of the shop only. Answers JSON or { error }.
+// ---------------------------------------------------------------------
+
+// Checks login + owner/admin role. Returns the user, or an error response.
+async function requireShopManager(c: Context<{ Bindings: Env }>, shopId: string): Promise<AppUser | Response> {
+  const user = await getAppUser(c)
+  if (!user) return c.json({ error: 'Please log in again.' }, 401)
+  if (!UUID.test(shopId)) return c.json({ error: 'Shop not found.' }, 400)
+  const { data: allowed, error } = await user.userDb.rpc('has_shop_role', {
+    p_shop_id: shopId,
+    p_roles: ['owner', 'admin'],
+  })
+  if (error) return c.json({ error: error.message }, 500)
+  if (!allowed) return c.json({ error: 'Only the shop owner or an admin can connect channels.' }, 403)
+  return user
+}
+
+function connectErrorResponse(c: Context<{ Bindings: Env }>, err: unknown): Response {
+  if (err instanceof ConnectError) return c.json({ error: err.message }, err.status)
+  console.error('Facebook connect failed', err)
+  return c.json({ error: 'Could not reach Facebook. Try again.' }, 502)
+}
+
+// Body: { shopId, state }  →  { url }  (the app opens it)
+app.post('/channels/facebook/login-url', async (c) => {
+  const body = (await c.req.json().catch(() => null)) as { shopId?: unknown; state?: unknown } | null
+  const shopId = typeof body?.shopId === 'string' ? body.shopId : ''
+  const state = typeof body?.state === 'string' ? body.state : ''
+  const user = await requireShopManager(c, shopId)
+  if (user instanceof Response) return user
+  if (!/^[A-Za-z0-9_-]{16,128}$/.test(state)) return c.json({ error: 'Bad request.' }, 400)
+  try {
+    return c.json({ url: loginUrl(metaSettings(c.env), state) })
+  } catch (err) {
+    return connectErrorResponse(c, err)
+  }
+})
+
+// Body: { shopId, code }  →  { ticket, pages: PageChoice[] }
+app.post('/channels/facebook/pages', async (c) => {
+  const body = (await c.req.json().catch(() => null)) as { shopId?: unknown; code?: unknown } | null
+  const shopId = typeof body?.shopId === 'string' ? body.shopId : ''
+  const code = typeof body?.code === 'string' ? body.code : ''
+  const user = await requireShopManager(c, shopId)
+  if (user instanceof Response) return user
+  if (!code) return c.json({ error: 'Facebook did not send a login code. Try again.' }, 400)
+  try {
+    const meta = metaSettings(c.env)
+    const userToken = await tokenFromCode(meta, code)
+    await checkPermissions(userToken)
+    const pages = await getPages(userToken)
+    const ticket = await sealTicket(meta.appSecret, { token: userToken, shopId, userId: user.userId })
+    return c.json({ ticket, pages: await pageChoices(createAdminClient(c.env), shopId, pages) })
+  } catch (err) {
+    return connectErrorResponse(c, err)
+  }
+})
+
+// Body: { shopId, ticket, pageId }  →  { channel: { id, name } }
+app.post('/channels/facebook/connect', async (c) => {
+  const body = (await c.req.json().catch(() => null)) as
+    | { shopId?: unknown; ticket?: unknown; pageId?: unknown }
+    | null
+  const shopId = typeof body?.shopId === 'string' ? body.shopId : ''
+  const ticket = typeof body?.ticket === 'string' ? body.ticket : ''
+  const pageId = typeof body?.pageId === 'string' ? body.pageId : ''
+  const user = await requireShopManager(c, shopId)
+  if (user instanceof Response) return user
+  try {
+    const meta = metaSettings(c.env)
+    const userToken = await openTicket(meta.appSecret, ticket, shopId, user.userId)
+    const page = (await getPages(userToken)).find((p) => p.id === pageId)
+    if (!page?.access_token) {
+      return c.json({ error: 'This Page was not shared with MuyChat. Continue with Facebook again and tick it.' }, 400)
+    }
+    const channel = await connectPage(createAdminClient(c.env), meta, shopId, {
+      id: page.id,
+      name: page.name,
+      token: page.access_token,
+    })
+    return c.json({ channel })
+  } catch (err) {
+    return connectErrorResponse(c, err)
+  }
+})
+
+// ---------------------------------------------------------------------
 // Disconnect a channel from its shop.
 // Body: { channelId }   Header: Authorization: Bearer <Supabase access token>
 // Answers { ok: true } or { error }.
 // The channel and its chats stay (history); new messages stop coming in and
-// replies can't be sent. Connecting the same bot again turns it back on.
+// replies can't be sent. Connecting the same bot / Page again turns it back on.
 // ---------------------------------------------------------------------
 
 app.post('/channels/disconnect', async (c) => {
@@ -197,9 +371,9 @@ app.post('/channels/disconnect', async (c) => {
   if (roleError) return c.json({ error: roleError.message }, 500)
   if (!allowed) return c.json({ error: 'Only the shop owner or an admin can disconnect channels.' }, 403)
 
-  // 3. Tell Telegram to stop sending this bot's messages to us. If this fails
-  //    (token revoked, Telegram down) we still disconnect: without the secret
-  //    the webhook answers "not found" and nothing is saved.
+  // 3. Tell Telegram / Facebook to stop sending this channel's messages to
+  //    us. If this fails (token revoked, service down) we still disconnect:
+  //    without the secret, incoming messages are ignored.
   const db = createAdminClient(c.env)
   const secret = await getChannelSecret(db, channelId)
   if (secret && channel.type === 'telegram') {
@@ -207,6 +381,14 @@ app.post('/channels/disconnect', async (c) => {
       await botFromSecret(secret).api.deleteWebhook()
     } catch (err) {
       console.error('deleteWebhook failed (disconnecting anyway)', err)
+    }
+  }
+  if (secret && channel.type === 'facebook') {
+    const pageId = (secret.bot_info as { id?: string } | null)?.id
+    try {
+      if (pageId) await unsubscribePage(pageId, secret.bot_token)
+    } catch (err) {
+      console.error('Facebook unsubscribe failed (disconnecting anyway)', err)
     }
   }
 
@@ -220,7 +402,7 @@ app.post('/channels/disconnect', async (c) => {
 })
 
 // ---------------------------------------------------------------------
-// Outgoing: staff reply in MuyChat → Telegram
+// Outgoing: staff reply in MuyChat → Telegram / Facebook Messenger
 // POST /messages/send       JSON { conversationId, text }
 // POST /messages/send-file  form data: conversationId, file, caption (optional)
 // Header: Authorization: Bearer <Supabase access token>
@@ -228,7 +410,9 @@ app.post('/channels/disconnect', async (c) => {
 // ---------------------------------------------------------------------
 
 // The message fields the app reads.
-const MESSAGE_FIELDS = 'id, sender, text, created_at, kind, file_key, file_name, file_mime, file_size'
+const MESSAGE_FIELDS = 'id, sender, sender_user_id, text, created_at, kind, file_key, file_name, file_mime, file_size'
+
+type SendChannelType = 'telegram' | 'facebook'
 
 type ConversationForSend = {
   id: string
@@ -239,13 +423,16 @@ type ConversationForSend = {
 
 type ChatForSend = {
   conversation: ConversationForSend
-  customerId: string // the customer's Telegram id
+  customerId: string // the customer's id on Telegram / Facebook
   channelId: string
-  secret: ChannelSecret
+  channelType: SendChannelType
+  secret: ChannelSecret // Telegram: bot token. Facebook: Page token.
 }
 
-// Loads a chat the user may send to, with its bot. Returns an error response
-// if the chat is not theirs, or its channel can't send.
+const CHANNEL_LABEL: Record<SendChannelType, string> = { telegram: 'Telegram', facebook: 'Facebook' }
+
+// Loads a chat the user may send to, with its channel's token. Returns an
+// error response if the chat is not theirs, or its channel can't send.
 async function loadChatForSend(
   c: Context<{ Bindings: Env }>,
   user: AppUser,
@@ -265,16 +452,20 @@ async function loadChatForSend(
     return c.json({ error: 'Chat not found.' }, 404)
   }
 
-  // Only Telegram for now, and only connected channels (demo chats are not).
+  // Telegram and Facebook, and only connected channels (demo chats are not).
   const { channel, customer } = conversation
-  if (channel.type !== 'telegram') {
-    return c.json({ error: `Sending to ${channel.type} is not supported yet.` }, 400)
+  if (channel.type !== 'telegram' && channel.type !== 'facebook') {
+    return c.json({ error: 'Replying on Instagram from MuyChat is not ready yet.' }, 400)
   }
+  const channelType = channel.type as SendChannelType
   const secret = await getChannelSecret(createAdminClient(c.env), channel.id)
   if (!secret) {
-    return c.json({ error: 'This Telegram channel is not connected, so the message cannot be sent.' }, 400)
+    return c.json(
+      { error: `This ${CHANNEL_LABEL[channelType]} channel is not connected, so the message cannot be sent.` },
+      400,
+    )
   }
-  return { conversation, customerId: customer.external_id, channelId: channel.id, secret }
+  return { conversation, customerId: customer.external_id, channelId: channel.id, channelType, secret }
 }
 
 // A readable answer when Telegram refuses to send.
@@ -290,6 +481,42 @@ function telegramSendError(c: Context<{ Bindings: Env }>, err: unknown): Respons
   return c.json({ error: `Telegram did not accept the message (${reason}).` }, 502)
 }
 
+type ShopMessage = {
+  externalId: string
+  text: string | null
+  kind?: string
+  fileKey?: string | null
+  fileName?: string | null
+  fileMime?: string | null
+  fileSize?: number | null
+}
+
+// Saves a reply the customer already got (service role; the user was checked).
+// Upsert: if Facebook's echo of this reply was saved first, it becomes this
+// staff member's message instead of a second copy.
+async function saveShopMessage(env: Env, chat: ChatForSend, user: AppUser, m: ShopMessage) {
+  return createAdminClient(env)
+    .from('messages')
+    .upsert(
+      {
+        shop_id: chat.conversation.shop_id,
+        conversation_id: chat.conversation.id,
+        sender: 'shop',
+        sender_user_id: user.userId,
+        text: m.text,
+        external_id: m.externalId,
+        kind: m.kind ?? 'text',
+        file_key: m.fileKey ?? null,
+        file_name: m.fileName ?? null,
+        file_mime: m.fileMime ?? null,
+        file_size: m.fileSize ?? null,
+      },
+      { onConflict: 'conversation_id,external_id' },
+    )
+    .select(MESSAGE_FIELDS)
+    .single()
+}
+
 app.post('/messages/send', async (c) => {
   // 1. Who is asking? (their Supabase login)
   const user = await getAppUser(c)
@@ -302,34 +529,35 @@ app.post('/messages/send', async (c) => {
   if (!conversationId || !text) return c.json({ error: 'Message is empty.' }, 400)
   if (text.length > MAX_TEXT) return c.json({ error: `Message is too long (max ${MAX_TEXT} characters).` }, 400)
 
-  // 3. The chat must be theirs, with a connected bot.
+  // 3. The chat must be theirs, with a connected channel.
   const chat = await loadChatForSend(c, user, conversationId)
   if (chat instanceof Response) return chat
-
-  // 4. Send to the customer on Telegram.
-  let sent: Message.TextMessage
-  try {
-    sent = await botFromSecret(chat.secret).api.sendMessage(chat.customerId, text)
-  } catch (err) {
-    return telegramSendError(c, err)
+  if (chat.channelType === 'facebook' && text.length > FACEBOOK_MAX_TEXT) {
+    return c.json({ error: `Messenger messages can be at most ${FACEBOOK_MAX_TEXT} characters.` }, 400)
   }
 
-  // 5. Save it (service role; we already checked the user above).
-  const { data: saved, error: saveError } = await createAdminClient(c.env)
-    .from('messages')
-    .insert({
-      shop_id: chat.conversation.shop_id,
-      conversation_id: chat.conversation.id,
-      sender: 'shop',
-      sender_user_id: user.userId,
-      text,
-      external_id: String(sent.message_id),
-    })
-    .select(MESSAGE_FIELDS)
-    .single()
+  // 4. Send it to the customer.
+  let externalId: string
+  if (chat.channelType === 'facebook') {
+    try {
+      externalId = await sendFacebookText(chat.secret.bot_token, chat.customerId, text)
+    } catch (err) {
+      const { error, status } = facebookSendError(err)
+      return c.json({ error }, status)
+    }
+  } else {
+    try {
+      const sent = await botFromSecret(chat.secret).api.sendMessage(chat.customerId, text)
+      externalId = String(sent.message_id)
+    } catch (err) {
+      return telegramSendError(c, err)
+    }
+  }
 
+  // 5. Save it.
+  const { data: saved, error: saveError } = await saveShopMessage(c.env, chat, user, { externalId, text })
   if (saveError) {
-    console.error('Sent to Telegram but could not save', saveError)
+    console.error('Sent but could not save', saveError)
     return c.json({ error: 'The message was sent, but could not be saved. Reload the page.' }, 500)
   }
   return c.json({ message: saved })
@@ -352,30 +580,44 @@ app.post('/messages/send-file', async (c) => {
   }
   if (file.size === 0) return c.json({ error: 'This file is empty.' }, 400)
   if (file.size > MAX_FILE_SIZE) return c.json({ error: 'The file is too big (max 20 MB).' }, 400)
-  if (caption.length > MAX_CAPTION) {
-    return c.json({ error: `The caption is too long (max ${MAX_CAPTION} characters).` }, 400)
-  }
 
-  // 2. The chat must be theirs, with a connected bot.
+  // 2. The chat must be theirs, with a connected channel.
   const chat = await loadChatForSend(c, user, conversationId)
   if (chat instanceof Response) return chat
+  // Telegram: the caption goes with the file. Messenger has no captions: it
+  // is sent as a second (text) message.
+  const maxCaption = chat.channelType === 'facebook' ? FACEBOOK_MAX_TEXT : MAX_CAPTION
+  if (caption.length > maxCaption) {
+    return c.json({ error: `The caption is too long (max ${maxCaption} characters).` }, 400)
+  }
 
-  // 3. Send to the customer on Telegram.
+  // 3. Send it to the customer.
   const name = cleanFileName(file.name)
   const mime = file.type || 'application/octet-stream'
   const kind = kindForUpload(mime, file.size)
   const bytes = new Uint8Array(await file.arrayBuffer())
-  const api = botFromSecret(chat.secret).api
-  const input = new InputFile(bytes, name)
-  const options = caption ? { caption } : {}
-  let sent: Message
-  try {
-    if (kind === 'photo') sent = await api.sendPhoto(chat.customerId, input, options)
-    else if (kind === 'video') sent = await api.sendVideo(chat.customerId, input, options)
-    else if (kind === 'audio') sent = await api.sendAudio(chat.customerId, input, options)
-    else sent = await api.sendDocument(chat.customerId, input, options)
-  } catch (err) {
-    return telegramSendError(c, err)
+  let externalId: string
+  if (chat.channelType === 'facebook') {
+    try {
+      externalId = await sendFacebookFile(chat.secret.bot_token, chat.customerId, { bytes, name, mime, kind })
+    } catch (err) {
+      const { error, status } = facebookSendError(err)
+      return c.json({ error }, status)
+    }
+  } else {
+    const api = botFromSecret(chat.secret).api
+    const input = new InputFile(bytes, name)
+    const options = caption ? { caption } : {}
+    try {
+      let sent: Message
+      if (kind === 'photo') sent = await api.sendPhoto(chat.customerId, input, options)
+      else if (kind === 'video') sent = await api.sendVideo(chat.customerId, input, options)
+      else if (kind === 'audio') sent = await api.sendAudio(chat.customerId, input, options)
+      else sent = await api.sendDocument(chat.customerId, input, options)
+      externalId = String(sent.message_id)
+    } catch (err) {
+      return telegramSendError(c, err)
+    }
   }
 
   // 4. Keep our own copy in R2. If that fails the customer still got it, so
@@ -384,32 +626,36 @@ app.post('/messages/send-file', async (c) => {
   try {
     await c.env.FILES.put(fileKey, bytes, { httpMetadata: { contentType: mime } })
   } catch (err) {
-    console.error('Sent to Telegram but could not save the file in R2', err)
+    console.error('Sent but could not save the file in R2', err)
     fileKey = null
   }
 
-  // 5. Save the message (service role; we already checked the user above).
-  const { data: saved, error: saveError } = await createAdminClient(c.env)
-    .from('messages')
-    .insert({
-      shop_id: chat.conversation.shop_id,
-      conversation_id: chat.conversation.id,
-      sender: 'shop',
-      sender_user_id: user.userId,
-      text: caption || null,
-      external_id: String(sent.message_id),
-      kind,
-      file_key: fileKey,
-      file_name: name,
-      file_mime: mime.slice(0, 255),
-      file_size: file.size,
-    })
-    .select(MESSAGE_FIELDS)
-    .single()
-
+  // 5. Save the message.
+  const { data: saved, error: saveError } = await saveShopMessage(c.env, chat, user, {
+    externalId,
+    text: chat.channelType === 'telegram' ? caption || null : null,
+    kind,
+    fileKey,
+    fileName: name,
+    fileMime: mime.slice(0, 255),
+    fileSize: file.size,
+  })
   if (saveError) {
-    console.error('Sent to Telegram but could not save', saveError)
+    console.error('Sent but could not save', saveError)
     return c.json({ error: 'The file was sent, but could not be saved. Reload the page.' }, 500)
+  }
+
+  // 6. Messenger: the caption as its own message, right after the file.
+  if (chat.channelType === 'facebook' && caption) {
+    let captionId: string
+    try {
+      captionId = await sendFacebookText(chat.secret.bot_token, chat.customerId, caption)
+    } catch (err) {
+      const { error, status } = facebookSendError(err)
+      return c.json({ error: `The file was sent, but the text was not. ${error}` }, status)
+    }
+    const { error: captionError } = await saveShopMessage(c.env, chat, user, { externalId: captionId, text: caption })
+    if (captionError) console.error('Caption sent but could not save', captionError)
   }
   return c.json({ message: saved })
 })

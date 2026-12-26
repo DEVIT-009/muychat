@@ -55,4 +55,7 @@ for (const row of bots) {
   console.log(result.ok ? `✓ ${row.channel.name}: webhook updated` : `✗ ${row.channel.name}: ${result.description}`)
 }
 
+// 3. Facebook: Meta can't be updated from here. Paste the new address yourself.
+console.log(`\nFacebook Pages: in the Meta app → Messenger API settings → Webhooks, set the Callback URL to\n  ${publicUrl}/meta/webhook`)
+
 console.log('\nRestart `pnpm dev` in worker/ so it picks up the new address.\n')

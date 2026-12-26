@@ -22,15 +22,19 @@ export type Message = {
   kind: MessageKind
   text: string | null // the message, or a file's caption (may be empty)
   createdAt: string
+  // A shop reply sent outside MuyChat (e.g. from the Facebook Page inbox).
+  sentOutside: boolean
   // Photo / video / voice / file. hasFile = false: it could not be saved
   // (e.g. over 20 MB). Get the file with getFileUrl/downloadFile (lib/files.ts).
   file: { hasFile: boolean; name: string | null; mime: string | null; size: number | null } | null
 }
 
-export const CHANNEL_INFO: Record<Channel, { label: string }> = {
-  telegram: { label: 'Telegram' },
-  facebook: { label: 'Facebook' },
-  instagram: { label: 'Instagram' },
+// maxText: longest message the platform accepts. maxCaption: longest text
+// with a photo/file (Messenger has no captions: it is sent as a 2nd message).
+export const CHANNEL_INFO: Record<Channel, { label: string; maxText: number; maxCaption: number }> = {
+  telegram: { label: 'Telegram', maxText: 4096, maxCaption: 1024 },
+  facebook: { label: 'Facebook', maxText: 2000, maxCaption: 2000 },
+  instagram: { label: 'Instagram', maxText: 1000, maxCaption: 1000 },
 }
 
 type ConversationRow = {
@@ -43,11 +47,12 @@ type ConversationRow = {
   channel: { type: Channel } | null
 }
 
-const MESSAGE_FIELDS = 'id, sender, text, created_at, kind, file_key, file_name, file_mime, file_size'
+const MESSAGE_FIELDS = 'id, sender, sender_user_id, text, created_at, kind, file_key, file_name, file_mime, file_size'
 
 export type MessageRow = {
   id: string
   sender: Sender
+  sender_user_id: string | null // staff who sent it; null on shop messages = sent outside MuyChat
   text: string | null
   created_at: string
   kind: MessageKind
@@ -64,6 +69,7 @@ export function toMessage(row: MessageRow): Message {
     kind: row.kind,
     text: row.text,
     createdAt: row.created_at,
+    sentOutside: row.sender === 'shop' && !row.sender_user_id,
     file:
       row.kind === 'text'
         ? null
@@ -127,7 +133,7 @@ export async function getMessages(conversationId: string): Promise<Message[]> {
 }
 
 // Send a staff reply. The bot server checks you work at this shop, sends it
-// to the customer (Telegram), then saves it. Throws with a readable message.
+// to the customer (Telegram / Messenger), then saves it. Throws with a readable message.
 export async function sendMessage(conversationId: string, text: string): Promise<Message> {
   const answer = await callWorker<{ message: MessageRow }>('/messages/send', { conversationId, text })
   return toMessage(answer.message)
@@ -223,7 +229,7 @@ export function listenToConversations(
   }
 }
 
-// Calls onMessage for each new message in this chat.
+// Calls onMessage for each new or changed message in this chat.
 export function listenToMessages(
   conversationId: string,
   handlers: { onMessage: (message: Message) => void; onConnected: () => void },
@@ -232,8 +238,11 @@ export function listenToMessages(
     .channel(`messages:${conversationId}`)
     .on(
       'postgres_changes',
-      { event: 'INSERT', schema: 'public', table: 'messages', filter: `conversation_id=eq.${conversationId}` },
-      (payload) => handlers.onMessage(toMessage(payload.new as MessageRow)),
+      { event: '*', schema: 'public', table: 'messages', filter: `conversation_id=eq.${conversationId}` },
+      (payload) => {
+        if (payload.eventType === 'DELETE') return
+        handlers.onMessage(toMessage(payload.new as MessageRow))
+      },
     )
     .subscribe((status) => {
       if (status === 'SUBSCRIBED') handlers.onConnected()
