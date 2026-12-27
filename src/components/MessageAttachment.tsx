@@ -18,7 +18,7 @@ export default function MessageAttachment({ message, mine }: Props) {
   const [downloadError, setDownloadError] = useState<string | null>(null)
 
   if (!file) return null
-  const muted = mine ? 'text-blue-100' : 'text-slate-500'
+  const muted = mine ? 'text-white/75' : 'text-muted-foreground'
 
   if (!file.hasFile || error) {
     return (
@@ -45,7 +45,7 @@ export default function MessageAttachment({ message, mine }: Props) {
           <img
             src={url!}
             alt={sticker ? 'Sticker' : 'Photo'}
-            className={cn('rounded-lg object-cover', sticker ? 'size-32 object-contain' : 'max-h-72 w-full max-w-64')}
+            className={cn('object-cover', sticker ? 'size-32 object-contain' : 'max-h-72 w-full max-w-64')}
           />
         </button>
         <Dialog open={open} onOpenChange={setOpen}>
@@ -59,7 +59,7 @@ export default function MessageAttachment({ message, mine }: Props) {
   }
 
   if (message.kind === 'video') {
-    return <video src={url!} controls playsInline preload="metadata" className="max-h-72 w-full max-w-64 rounded-lg bg-black" />
+    return <video src={url!} controls playsInline preload="metadata" className="max-h-72 w-full max-w-64 bg-black" />
   }
 
   if (message.kind === 'voice' || message.kind === 'audio') {
@@ -87,8 +87,8 @@ export default function MessageAttachment({ message, mine }: Props) {
         type="button"
         onClick={handleDownload}
         className={cn(
-          'flex w-56 max-w-full items-center gap-2 rounded-lg p-2 text-left',
-          mine ? 'bg-blue-500 hover:bg-blue-400' : 'bg-slate-100 hover:bg-slate-200',
+          'flex w-56 max-w-full items-center gap-2 p-2 text-left',
+          mine ? 'bg-white/10 hover:bg-white/20' : 'bg-muted hover:bg-border',
         )}
       >
         <FileText className="size-8 shrink-0" />
@@ -98,7 +98,7 @@ export default function MessageAttachment({ message, mine }: Props) {
         </span>
         <Download className="size-4 shrink-0" />
       </button>
-      {downloadError && <p className="mt-1 text-xs text-red-600">{downloadError}</p>}
+      {downloadError && <p className="mt-1 text-xs text-destructive">{downloadError}</p>}
     </div>
   )
 }

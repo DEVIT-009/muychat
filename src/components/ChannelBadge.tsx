@@ -1,15 +1,15 @@
-import { siFacebook, siInstagram, siTelegram, type SimpleIcon } from 'simple-icons'
+import { siInstagram, siMessenger, siTelegram, type SimpleIcon } from 'simple-icons'
 import { cn } from '@/lib/utils'
 import { CHANNEL_INFO, type Channel } from '@/lib/inbox'
 
 // Brand logos from simple-icons (CC0), drawn in each brand's color.
 const ICONS: Record<Channel, SimpleIcon> = {
   telegram: siTelegram,
-  facebook: siFacebook,
+  facebook: siMessenger, // Page chats happen in Messenger
   instagram: siInstagram,
 }
 
-// Small logo showing where a chat comes from (Telegram / Facebook / Instagram).
+// Small logo showing where a chat comes from (Telegram / Messenger / Instagram).
 export default function ChannelBadge({ channel, className }: { channel: Channel; className?: string }) {
   const icon = ICONS[channel]
   const label = CHANNEL_INFO[channel].label

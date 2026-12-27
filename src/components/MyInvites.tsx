@@ -46,9 +46,9 @@ export default function MyInvites({ onJoined, className }: Props) {
       {invites.map((invite) => (
         <div
           key={invite.id}
-          className="flex flex-wrap items-center gap-3 rounded-lg border border-blue-200 bg-blue-50 px-4 py-3 text-sm"
+          className="flex flex-wrap items-center gap-3 border border-secondary bg-accent px-4 py-3 text-sm"
         >
-          <p className="min-w-0 flex-1 text-slate-800">
+          <p className="min-w-0 flex-1 text-foreground">
             You're invited to join <span className="font-semibold">{invite.shopName}</span> as {invite.role}.
           </p>
           <div className="flex gap-2">
@@ -62,7 +62,7 @@ export default function MyInvites({ onJoined, className }: Props) {
         </div>
       ))}
       {joined && <p className="text-sm text-green-700">✓ You joined {joined}.</p>}
-      {error && <p className="text-sm text-red-600">{error}</p>}
+      {error && <p className="text-sm text-destructive">{error}</p>}
     </div>
   )
 }

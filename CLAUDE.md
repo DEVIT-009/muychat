@@ -43,6 +43,7 @@ Current (installed):
 - TypeScript 7, React 19, Vite 8, pnpm
 - Tailwind CSS 4 (via `@tailwindcss/vite`)
 - shadcn/ui (style `base-nova`, built on Base UI), lucide-react icons, Geist font
+  (body text) + Archivo, narrow width (titles)
 - simple-icons (CC0) for brand logos (lucide has none); import single icons
   like `siTelegram` so only those are bundled
 - React Router (`react-router`, `createBrowserRouter` in `src/main.tsx`)
@@ -68,13 +69,19 @@ Planned:
 .claude/skills/muychat-dev/  how to work on this repo (workflow, gaps-first rule,
                         checks, report); scripts/open-gaps.sh lists open gaps
 src/
-  main.tsx              AuthProvider + routes: / → /inbox, /login,
+  main.tsx              AuthProvider + routes: / (public home page), /login,
                         /inbox, /team, /channels, /channels/facebook,
                         /set-password, /create-shop (protected), * → /inbox
-  index.css             Tailwind + shadcn theme
+  index.css             Tailwind + shadcn theme: brand colors, title font,
+                        .brand-bar (navy top bar)
   vite-env.d.ts         types for VITE_SUPABASE_* and VITE_WORKER_URL env values
   pages/
+    HomePage.tsx        public front page (static): hero with "Get Started" (no
+                        action yet), Plus and Pro plans (PLANS list; prices not
+                        set, "Choose" buttons do nothing yet), Log in / Open inbox;
+                        sections come from HomeSections
     LoginPage.tsx       real login with Supabase (signInWithPassword), shows errors
+                        (left: short message on navy; right: the form; phone: stacked)
     CreateShopPage.tsx  "Create your shop" form (calls createShop); shows my
                         pending invites above it; the new/joined shop opens in
                         /inbox; "Back to inbox" if you already have a shop
@@ -93,19 +100,25 @@ src/
                         back here (?code&state, or ?error = cancelled); checks
                         the state, lists the shared Pages, Connect one →
                         back to /channels. The code works once (ref guard)
-    InboxPage.tsx       no shop → /create-shop; header: ShopSwitcher, user email,
-                        Team, Channels, Log out; invite banner (MyInvites)
+    InboxPage.tsx       no shop → /create-shop; header: Logo, ChatSearch (filters
+                        the chat list), ShopSwitcher, SettingsMenu; invite banner (MyInvites)
                         under the header (Join → opens that shop);
                         chat list + chat panel from the database (phone: one at a time)
   components/
     AuthProvider.tsx    tracks the Supabase session (getSession + onAuthStateChange)
     ProtectedRoute.tsx  sends logged-out users to /login
-    ConversationList.tsx  left list: channel logo, name, last message, unread
+    ConversationList.tsx  left list: channel logo, name, last message, unread;
+                        minimized = only pictures + logo + unread, name on hover
+    ChannelFilter.tsx   All / Telegram / Facebook / Instagram above the chat list;
+                        filters that don't fit go into a "…" menu; minimized =
+                        one button with all of them
     ChatPanel.tsx       loads + shows messages, send box (sends via the Worker,
                         shows its error if sending fails); paperclip = attach
                         one photo/file (max 20 MB), the text becomes its
                         caption; text limits per channel (CHANNEL_INFO);
                         "Sent from Facebook" on replies sent outside MuyChat;
+                        ✓ = sent, ✓✓ = seen (and in words under our newest
+                        message); editing a sent message uses the same text box;
                         render with key=id
     MessageAttachment.tsx  photo/sticker (tap = full size in a Dialog), video,
                         voice/audio players, other files = download button;
@@ -113,12 +126,24 @@ src/
     MyInvites.tsx       "You're invited to join X" rows with Join / Decline
     ShopSwitcher.tsx    shop picker in the Inbox header (DropdownMenu: my shops
                         with role, check on the current one, "Create a new shop")
-    ChannelBadge.tsx    Telegram / Facebook / Instagram logo in brand color
+    SettingsMenu.tsx    gear button in the Inbox header: my email, Team, Channels,
+                        Log out (red)
+    ChatSearch.tsx      search box in the Inbox header (phones: its own row)
+    HomeSections.tsx    home page sections (static text lists): channels, 3 steps,
+                        features, team roles, questions and answers
+    InboxPreview.tsx    still picture of the inbox (example chats) on the home page
+    CustomerAvatar.tsx  the customer's profile photo, or the first letter of the name
+    MessageMenu.tsx     "⋮" on messages the shop sent: Edit, Remove for everyone
+                        (both Telegram only), Remove from MuyChat only
+    ChannelBadge.tsx    Telegram / Messenger (for Facebook) / Instagram logo in brand color
                         (size-4 by default; pass className to resize)
+    Logo.tsx            logo = symbol + text (files in src/assets/logo/); `light`
+                        for navy backgrounds. Tab icon: public/favicon.svg
+    TypingText.tsx      types a text once with a blinking cursor (login title)
     ConfirmDialog.tsx   our "Are you sure?" pop-up (shadcn AlertDialog): title,
                         description, confirm label, destructive = red button
     ui/                 shadcn components: button, input, label, card, select,
-                        dropdown-menu, alert-dialog, dialog
+                        dropdown-menu, alert-dialog, dialog, tooltip
   lib/
     supabase.ts         Supabase client
     auth-context.ts     AuthContext + useAuth() hook
@@ -128,6 +153,9 @@ src/
                         (saved per user in localStorage, falls back to the
                         first shop), switchShop, reload; saveCurrentShopId.
                         Inbox, Team and Channels all use it
+    chat-list-size.ts   useChatListSize(): chat list minimized or not (desktop:
+                        remembered in localStorage; 768–1023px: starts
+                        minimized; phone: never)
     channels.ts         getChannels(shopId), connectTelegram(shopId, token),
                         disconnectChannel; Facebook: startFacebookConnect
                         (random state in sessionStorage → Facebook login),
@@ -142,10 +170,13 @@ src/
                         (GET → Blob); throws the Worker's {error} text
     files.ts            useFileUrl(messageId): fetches a chat file once from
                         the Worker → blob: URL; downloadFile (always a
-                        download, never opened as a page); formatFileSize
+                        download, never opened as a page); formatFileSize;
+                        useCustomerPhoto
     inbox.ts            getConversations, getMessages, sendMessage (POST to
                         VITE_WORKER_URL/messages/send with the user's token),
                         sendFile, messagePreview (chat list text for a message),
+                        searchConversations (customer, platform, channel name),
+                        filterByChannel, editMessage, removeMessage, seenUntil,
                         markConversationRead, time formatting, CHANNEL_INFO
                         (label + maxText/maxCaption per channel), Realtime:
                         listenToConversations, listenToMessages (new and
@@ -198,7 +229,7 @@ worker/
                           → owner/admin; opens the ticket, gets the Page token,
                           find/create channel (one Page = one shop), save
                           secret (app_id = META_APP_ID), subscribe messages +
-                          message_echoes, set connected_at
+                          message_echoes + message_reads, set connected_at
                         POST /channels/disconnect {channelId} → owner/admin
                           only (channel loaded AS the user); deleteWebhook /
                           Facebook unsubscribe (errors ignored), delete the secret, connected_at =
@@ -217,6 +248,13 @@ worker/
                           audio/document (Facebook: image/video/audio/file
                           attachment, then the caption as a 2nd text message),
                           keeps a copy in R2 (uploads/...)
+                        POST /messages/edit {messageId, text} → Telegram only
+                          (Meta has no edit for Pages); text or caption
+                        POST /messages/remove {messageId, forEveryone} → for
+                          everyone: Telegram, 48 hours. Otherwise only in
+                          MuyChat. Both: staff own messages, owner/admin all
+                        GET /customers/:id/photo + Bearer token → profile photo
+                          (RLS), 204 = none
                         GET /files/:messageId + Bearer token → loads the message
                           AS the user (RLS), returns the file from R2. Only safe
                           image/video/audio types keep their type; everything
@@ -234,6 +272,8 @@ worker/
   src/facebook.ts       Meta signature check, save Facebook Page messages and
                         echoes, customer name lookup, Send API (text, file),
                         facebookSendError, unsubscribePage
+  src/customer-photo.ts  profile photo from Telegram/Facebook → R2 (avatars/...),
+                        asked again at most once a week
   src/facebook-connect.ts  "Continue with Facebook": login URL, code → token,
                         permissions check, Page list, sealed ticket, connectPage
   scripts/set-public-url.mjs  `pnpm tunnel <https-url>`: saves
@@ -363,6 +403,19 @@ saves a reply the Page sent outside MuyChat as a shop message with
 skips duplicates. Service role only. In the app, a shop message with no staff
 member = "Sent from Facebook" (all MuyChat replies have a staff id).
 
+Migration `20261227030847_message_edit_remove_seen_photos.sql` (all written by
+the Worker only):
+- `customers.avatar_key` / `avatar_checked_at`: profile photo in R2.
+- `conversations.customer_seen_at`: the customer saw everything up to here (from
+  Meta's `message_reads`). Telegram never tells bots; there the app counts a
+  message as seen once the customer writes back.
+- `messages.edited_at`, `removed_at`, `removed_by`, `removed_for_everyone`. A
+  removed message keeps its row, but its text and file are erased.
+- Trigger `handle_changed_message`: editing/removing the newest message also
+  updates the chat list.
+- Shop messages get `created_at` = just before sending (echoes: Facebook's
+  time), so they compare correctly with `customer_seen_at`.
+
 Invite emails locally: open Mailpit http://127.0.0.1:54324. The link logs the
 person in and opens /set-password. Re-inviting someone who never set a password
 sends a new email.
@@ -399,6 +452,15 @@ When one is fixed, delete its line and mention the fix in Progress.
   of actions: `DropdownMenu`. "Are you sure?": `ConfirmDialog`. Don't use
   native `<select>`, `window.confirm`, `window.alert` or `window.prompt`. Add
   missing shadcn components when needed.
+- **Brand look** (set by the user): cream `#F4F0EB`, rose `#D5B0B0`, slate
+  `#3B3B5E`, navy `#1A1D46`. Use the theme classes (`bg-background`, `bg-card`,
+  `bg-primary`, `bg-secondary`, `text-muted-foreground`, `text-destructive`…), not
+  Tailwind's `slate-*` / `blue-*`. Page top bars use `brand-bar`.
+- **Flat look:** square corners everywhere (`--radius: 0px`). Don't use
+  `rounded-full` or other fixed `rounded-*` values, also not for avatars or tags.
+- Title font (tall and narrow, `font-heading font-bold`): titles, button text,
+  customer names and channel names. Descriptions, labels, gray text and messages
+  stay in the normal font (Geist).
 - shadcn Button uses Base UI: to render it as a link use
   `<Button nativeButton={false} render={<Link to="..." />}>`.
 - Add shadcn components with `pnpm dlx shadcn@latest add <name>`.
@@ -453,7 +515,8 @@ Page and reach the webhook):
    needs a configuration (User access token, the permissions above); put its
    ID in META_LOGIN_CONFIG_ID.
 4. Messenger API settings → Webhooks: Callback URL `<tunnel URL>/meta/webhook`,
-   Verify token = META_VERIFY_TOKEN, fields `messages` and `message_echoes`.
+   Verify token = META_VERIFY_TOKEN, fields `messages`, `message_echoes` and
+   `message_reads` (= "seen"; Pages connected before 2026-12-27 must be connected again).
    Update the Callback URL each time the tunnel URL changes (`pnpm tunnel`
    prints it).
 5. App: Channels → Continue with Facebook → tick the Page → Connect.
@@ -508,6 +571,17 @@ Done:
 20. Facebook Page Part C: "Continue with Facebook" on the Channels page
     (Facebook Login, pick a Page, Connect); Page tokens never reach the
     browser. Replaced the `pnpm fb-page` dev script
+21. Brand design: new colors and title font on all pages (design only)
+22. Logo (chat bubble with the Khmer number one, ១ = *muy*) in the Inbox top
+    bar, on the login page and as the browser tab icon
+23. Inbox header: chat search, settings menu (Team, Channels, Log out)
+24. Chat list: channel filters (with a "…" menu when narrow) and minimize
+25. Customer profile photos, Messenger icon, edit/remove sent messages, seen ticks
+26. Public home page at `/`: hero with Get Started, Plus and Pro plans (static;
+    the user decides later what Get Started does, the prices and plan limits.
+    An Ultra plan may come later). Sections: channels, how it works, features,
+    team, questions. Add later: a second Get Started (when it works), contact
+    (before going live)
 
 Next step: Instagram channel (Instagram professional account linked to the
 Page; Instagram messaging webhooks in the same Worker). Not going live yet (user's choice, 2026-12-20).

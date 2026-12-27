@@ -7,13 +7,14 @@ import ProtectedRoute from '@/components/ProtectedRoute'
 import ChannelsPage from '@/pages/ChannelsPage'
 import CreateShopPage from '@/pages/CreateShopPage'
 import FacebookConnectPage from '@/pages/FacebookConnectPage'
+import HomePage from '@/pages/HomePage'
 import InboxPage from '@/pages/InboxPage'
 import LoginPage from '@/pages/LoginPage'
 import SetPasswordPage from '@/pages/SetPasswordPage'
 import TeamPage from '@/pages/TeamPage'
 
 const router = createBrowserRouter([
-  { path: '/', element: <Navigate to="/inbox" replace /> },
+  { path: '/', element: <HomePage /> },
   { path: '/login', element: <LoginPage /> },
   {
     path: '/inbox',

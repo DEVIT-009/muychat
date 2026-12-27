@@ -264,10 +264,10 @@ export async function connectPage(
   })
   if (secretError) throw new ConnectError(secretError.message, 500)
 
-  // Send this Page's messages (and its own replies) to our webhook.
+  // Send this Page's messages, its own replies and "seen" to our webhook.
   const res = await fetch(
     `${GRAPH_URL}/${encodeURIComponent(page.id)}/subscribed_apps?` +
-      new URLSearchParams({ subscribed_fields: 'messages,message_echoes', access_token: page.token }),
+      new URLSearchParams({ subscribed_fields: 'messages,message_echoes,message_reads', access_token: page.token }),
     { method: 'POST' },
   )
   const answer = (await res.json().catch(() => ({}))) as { success?: boolean; error?: { message?: string } }

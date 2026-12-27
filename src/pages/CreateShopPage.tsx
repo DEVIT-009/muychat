@@ -55,12 +55,12 @@ export default function CreateShopPage() {
   }
 
   return (
-    <div className="flex min-h-screen flex-col items-center justify-center gap-4 bg-slate-100 p-4">
+    <div className="flex min-h-screen flex-col items-center justify-center gap-4 bg-primary p-4">
       {/* Invited by a shop? Join it instead of creating one. */}
-      <MyInvites className="w-full max-w-sm" onJoined={(invite) => openShop(invite.shopId)} />
-      <Card className="w-full max-w-sm">
+      <MyInvites className="w-full max-w-sm bg-card p-3" onJoined={(invite) => openShop(invite.shopId)} />
+      <Card className="w-full max-w-sm [--card-spacing:--spacing(6)]">
         <CardHeader>
-          <CardTitle className="text-2xl">Create your shop</CardTitle>
+          <CardTitle className="text-5xl">Create your shop</CardTitle>
           <CardDescription>
             {hasShops
               ? 'Start another shop. You will be its owner; your other shops stay as they are.'
@@ -80,7 +80,7 @@ export default function CreateShopPage() {
                 onChange={(e) => setName(e.target.value)}
               />
             </div>
-            {error && <p className="text-sm text-red-600">{error}</p>}
+            {error && <p className="text-sm text-destructive">{error}</p>}
             <Button type="submit" className="w-full" disabled={submitting}>
               {submitting ? 'Creating…' : 'Create shop'}
             </Button>

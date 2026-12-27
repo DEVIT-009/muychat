@@ -37,7 +37,7 @@ export async function callWorker<T>(path: string, body: unknown): Promise<T> {
   return answer
 }
 
-// GET a file from the bot server. Throws an Error with a readable message.
+// GET a file from the bot server (an empty Blob = there is none). Throws an Error with a readable message.
 export async function getWorkerFile(path: string): Promise<Blob> {
   const res = await fetchWorker(path)
   if (!res.ok) throw new Error(await errorText(res))

@@ -28,6 +28,8 @@ export type MetaWebhookBody = {
 type MessagingEvent = {
   sender?: { id?: string } // the customer's id for this Page (PSID)
   recipient?: { id?: string } // the Page id
+  timestamp?: number // when it was sent (ms)
+  read?: { watermark?: number } // the customer saw all Page messages up to this time (ms)
   message?: {
     mid?: string
     text?: string
@@ -120,8 +122,8 @@ export async function saveFacebookMessage(
   if (echo && message.app_id && channel.appId && String(message.app_id) === channel.appId) return
 
   const name = await customerName(db, channel, customerId)
-  const save = (m: Omit<SaveInput, 'echo' | 'channel' | 'customerId' | 'name'>) =>
-    saveMessage(db, { ...m, echo, channel, customerId, name })
+  const save = (m: Omit<SaveInput, 'echo' | 'sentAt' | 'channel' | 'customerId' | 'name'>) =>
+    saveMessage(db, { ...m, echo, sentAt: event.timestamp, channel, customerId, name })
   const attachments = message.attachments ?? []
   const files = attachments.filter((a) => a.type && FILE_TYPES[a.type] && a.payload?.url)
 
@@ -153,6 +155,7 @@ export async function saveFacebookMessage(
 
 type SaveInput = {
   echo: boolean
+  sentAt?: number // ms; only used for echoes
   channel: FacebookChannel
   customerId: string
   name: string
@@ -166,7 +169,7 @@ type SaveInput = {
 }
 
 async function saveMessage(db: SupabaseClient, m: SaveInput) {
-  const { error } = await db.rpc(m.echo ? 'receive_page_echo' : 'receive_customer_message', {
+  const { data: messageId, error } = await db.rpc(m.echo ? 'receive_page_echo' : 'receive_customer_message', {
     p_channel_type: 'facebook',
     p_channel_external_id: m.channel.pageId,
     p_customer_external_id: m.customerId,
@@ -181,6 +184,40 @@ async function saveMessage(db: SupabaseClient, m: SaveInput) {
   })
   // Throwing makes Meta retry later; the database skips duplicates.
   if (error) throw new Error(`Could not save Facebook message: ${error.message}`)
+
+  // Echo: use Facebook's own time, so "seen up to …" compares exactly.
+  if (m.echo && messageId && m.sentAt) {
+    const { error: timeError } = await db
+      .from('messages')
+      .update({ created_at: new Date(m.sentAt).toISOString() })
+      .eq('id', messageId)
+    if (timeError) console.error('Could not set the echo time', timeError)
+  }
+}
+
+// The customer opened the chat: they saw every Page message up to `watermark`.
+export async function saveFacebookSeen(db: SupabaseClient, channel: FacebookChannel, event: MessagingEvent) {
+  const customerId = event.sender?.id
+  const watermark = event.read?.watermark
+  if (!customerId || !watermark) return
+
+  const { data: customer, error } = await db
+    .from('customers')
+    .select('id')
+    .eq('channel_id', channel.id)
+    .eq('external_id', customerId)
+    .maybeSingle()
+  if (error) throw new Error(`Could not load customer: ${error.message}`)
+  if (!customer) return
+
+  // Events can arrive out of order: only ever move forward.
+  const seenAt = new Date(watermark).toISOString()
+  const { error: updateError } = await db
+    .from('conversations')
+    .update({ customer_seen_at: seenAt })
+    .eq('customer_id', customer.id)
+    .or(`customer_seen_at.is.null,customer_seen_at.lt.${seenAt}`)
+  if (updateError) throw new Error(`Could not save seen: ${updateError.message}`)
 }
 
 // The customer's name. Known customers keep the name we have (staff may have

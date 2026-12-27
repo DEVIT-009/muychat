@@ -17,6 +17,36 @@ function getFileUrl(messageId: string): Promise<string> {
   return url
 }
 
+// Profile photos: the same, once per customer. null = no photo.
+const photoUrls = new Map<string, Promise<string | null>>()
+
+function getCustomerPhotoUrl(customerId: string): Promise<string | null> {
+  let url = photoUrls.get(customerId)
+  if (!url) {
+    // On error the letter stays; it is asked again after a page reload.
+    url = getWorkerFile(`/customers/${customerId}/photo`)
+      .then((blob) => (blob.size > 0 ? URL.createObjectURL(blob) : null))
+      .catch(() => null)
+    photoUrls.set(customerId, url)
+  }
+  return url
+}
+
+export function useCustomerPhoto(customerId: string, enabled: boolean): string | null {
+  const [photo, setPhoto] = useState<{ id: string; url: string | null } | null>(null)
+
+  useEffect(() => {
+    if (!enabled) return
+    let active = true
+    getCustomerPhotoUrl(customerId).then((url) => active && setPhoto({ id: customerId, url }))
+    return () => {
+      active = false
+    }
+  }, [customerId, enabled])
+
+  return photo && photo.id === customerId ? photo.url : null
+}
+
 type FileUrlState = { url: string | null; error: string | null }
 
 // The local address of a message's file (null while loading or if enabled is false).

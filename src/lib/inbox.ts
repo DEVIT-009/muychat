@@ -6,12 +6,16 @@ export type Sender = 'customer' | 'shop'
 
 export type ConversationSummary = {
   id: string
+  customerId: string
   customerName: string
+  mayHavePhoto: boolean // ask the Worker for a profile photo?
   channel: Channel
+  channelName: string // e.g. the Page or bot name
   unread: number
   lastMessageText: string | null
   lastMessageSender: Sender | null
   lastMessageAt: string | null
+  customerSeenAt: string | null // the customer saw our messages up to here (Facebook only)
 }
 
 export type MessageKind = 'text' | 'photo' | 'sticker' | 'video' | 'voice' | 'audio' | 'file'
@@ -24,6 +28,9 @@ export type Message = {
   createdAt: string
   // A shop reply sent outside MuyChat (e.g. from the Facebook Page inbox).
   sentOutside: boolean
+  senderUserId: string | null // staff member who sent it
+  edited: boolean
+  removed: 'everyone' | 'muychat' | null // 'muychat' = the customer can still see it
   // Photo / video / voice / file. hasFile = false: it could not be saved
   // (e.g. over 20 MB). Get the file with getFileUrl/downloadFile (lib/files.ts).
   file: { hasFile: boolean; name: string | null; mime: string | null; size: number | null } | null
@@ -31,10 +38,31 @@ export type Message = {
 
 // maxText: longest message the platform accepts. maxCaption: longest text
 // with a photo/file (Messenger has no captions: it is sent as a 2nd message).
-export const CHANNEL_INFO: Record<Channel, { label: string; maxText: number; maxCaption: number }> = {
-  telegram: { label: 'Telegram', maxText: 4096, maxCaption: 1024 },
-  facebook: { label: 'Facebook', maxText: 2000, maxCaption: 2000 },
-  instagram: { label: 'Instagram', maxText: 1000, maxCaption: 1000 },
+// canChangeSent: the platform lets us edit / unsend messages (Meta doesn't).
+export const CHANNEL_INFO: Record<
+  Channel,
+  { label: string; maxText: number; maxCaption: number; canChangeSent: boolean }
+> = {
+  telegram: { label: 'Telegram', maxText: 4096, maxCaption: 1024, canChangeSent: true },
+  facebook: { label: 'Facebook', maxText: 2000, maxCaption: 2000, canChangeSent: false },
+  instagram: { label: 'Instagram', maxText: 1000, maxCaption: 1000, canChangeSent: false },
+}
+
+export function canEditMessage(m: Message, channel: Channel): boolean {
+  return CHANNEL_INFO[channel].canChangeSent && m.from === 'shop' && !m.removed
+}
+
+// Telegram bots can delete a message for everyone for 48 hours.
+export function canRemoveForEveryone(m: Message, channel: Channel): boolean {
+  return CHANNEL_INFO[channel].canChangeSent && Date.now() - Date.parse(m.createdAt) < 48 * 60 * 60 * 1000
+}
+
+// Up to when the customer has seen our messages (ms, 0 = unknown). Facebook
+// tells us. A customer who writes back has seen what came before: for Telegram
+// that is the only sign (it never tells bots when a message is read).
+export function seenUntil(customerSeenAt: string | null, messages: Message[]): number {
+  const replies = messages.filter((m) => m.from === 'customer').map((m) => Date.parse(m.createdAt))
+  return Math.max(Date.parse(customerSeenAt ?? '') || 0, ...replies)
 }
 
 type ConversationRow = {
@@ -43,11 +71,12 @@ type ConversationRow = {
   last_message_text: string | null
   last_message_sender: Sender | null
   last_message_at: string | null
-  customer: { name: string } | null
-  channel: { type: Channel } | null
+  customer_seen_at: string | null
+  customer: { id: string; name: string; avatar_key: string | null; avatar_checked_at: string | null } | null
+  channel: { type: Channel; name: string; connected_at: string | null } | null
 }
 
-const MESSAGE_FIELDS = 'id, sender, sender_user_id, text, created_at, kind, file_key, file_name, file_mime, file_size'
+const MESSAGE_FIELDS = 'id, sender, sender_user_id, text, created_at, kind, file_key, file_name, file_mime, file_size, edited_at, removed_at, removed_for_everyone'
 
 export type MessageRow = {
   id: string
@@ -60,6 +89,9 @@ export type MessageRow = {
   file_name: string | null
   file_mime: string | null
   file_size: number | null
+  edited_at: string | null
+  removed_at: string | null
+  removed_for_everyone: boolean
 }
 
 export function toMessage(row: MessageRow): Message {
@@ -70,6 +102,9 @@ export function toMessage(row: MessageRow): Message {
     text: row.text,
     createdAt: row.created_at,
     sentOutside: row.sender === 'shop' && !row.sender_user_id,
+    senderUserId: row.sender_user_id,
+    edited: row.edited_at !== null,
+    removed: row.removed_at === null ? null : row.removed_for_everyone ? 'everyone' : 'muychat',
     file:
       row.kind === 'text'
         ? null
@@ -98,12 +133,30 @@ export function messagePreview(m: Message): string {
   }
 }
 
+// Chats whose customer name, platform ("Facebook") or channel name match every
+// word of the search. An empty search gives all chats.
+export function searchConversations(list: ConversationSummary[], search: string) {
+  const words = search.toLowerCase().split(/\s+/).filter(Boolean)
+  return list.filter((c) => {
+    const text = `${c.customerName} ${CHANNEL_INFO[c.channel].label} ${c.channelName}`.toLowerCase()
+    return words.every((word) => text.includes(word))
+  })
+}
+
+// Filter above the chat list.
+export type ChannelFilterValue = 'all' | Channel
+
+export function filterByChannel(list: ConversationSummary[], filter: ChannelFilterValue) {
+  return filter === 'all' ? list : list.filter((c) => c.channel === filter)
+}
+
 // The shop's chats, newest first (RLS only returns chats of your own shops).
 export async function getConversations(shopId: string): Promise<ConversationSummary[]> {
   const { data, error } = await supabase
     .from('conversations')
     .select(
-      'id, unread_count, last_message_text, last_message_sender, last_message_at, customer:customers(name), channel:channels(type)',
+      'id, unread_count, last_message_text, last_message_sender, last_message_at, customer_seen_at, ' +
+        'customer:customers(id, name, avatar_key, avatar_checked_at), channel:channels(type, name, connected_at)',
     )
     .eq('shop_id', shopId)
     .order('last_message_at', { ascending: false, nullsFirst: false })
@@ -111,13 +164,27 @@ export async function getConversations(shopId: string): Promise<ConversationSumm
   if (error) throw error
   return (data as unknown as ConversationRow[]).map((row) => ({
     id: row.id,
+    customerId: row.customer?.id ?? '',
     customerName: row.customer?.name ?? 'Unknown',
+    mayHavePhoto: mayHavePhoto(row),
     channel: row.channel?.type ?? 'telegram',
+    channelName: row.channel?.name ?? '',
     unread: row.unread_count,
     lastMessageText: row.last_message_text,
     lastMessageSender: row.last_message_sender,
     lastMessageAt: row.last_message_at,
+    customerSeenAt: row.customer_seen_at,
   }))
+}
+
+// We have a photo, or the Worker should look for one (at most once a week,
+// and only a connected channel can be asked).
+function mayHavePhoto({ customer, channel }: ConversationRow): boolean {
+  if (!customer) return false
+  if (customer.avatar_key) return true
+  const week = 7 * 24 * 60 * 60 * 1000
+  const checked = Date.parse(customer.avatar_checked_at ?? '') || 0
+  return Boolean(channel?.connected_at) && Date.now() - checked >= week
 }
 
 // All messages of one chat, oldest first.
@@ -146,6 +213,18 @@ export async function sendFile(conversationId: string, file: File, caption: stri
   form.append('file', file)
   if (caption) form.append('caption', caption)
   const answer = await callWorker<{ message: MessageRow }>('/messages/send-file', form)
+  return toMessage(answer.message)
+}
+
+// Change a message we sent (Telegram only), also in the customer's chat.
+export async function editMessage(messageId: string, text: string): Promise<Message> {
+  const answer = await callWorker<{ message: MessageRow }>('/messages/edit', { messageId, text })
+  return toMessage(answer.message)
+}
+
+// Remove a message we sent. forEveryone: also in the customer's chat (Telegram only).
+export async function removeMessage(messageId: string, forEveryone: boolean): Promise<Message> {
+  const answer = await callWorker<{ message: MessageRow }>('/messages/remove', { messageId, forEveryone })
   return toMessage(answer.message)
 }
 
@@ -187,6 +266,7 @@ export type ConversationChange = {
   lastMessageText: string | null
   lastMessageSender: Sender | null
   lastMessageAt: string | null
+  customerSeenAt: string | null
 }
 
 type ConversationChangeRow = {
@@ -195,6 +275,7 @@ type ConversationChangeRow = {
   last_message_text: string | null
   last_message_sender: Sender | null
   last_message_at: string | null
+  customer_seen_at: string | null
 }
 
 // Calls onChange when a chat of this shop is added or updated.
@@ -217,6 +298,7 @@ export function listenToConversations(
           lastMessageText: row.last_message_text,
           lastMessageSender: row.last_message_sender,
           lastMessageAt: row.last_message_at,
+          customerSeenAt: row.customer_seen_at,
         })
       },
     )

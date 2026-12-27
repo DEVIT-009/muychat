@@ -1,23 +1,33 @@
 import { useEffect, useRef, useState } from 'react'
-import { Link, Navigate, useNavigate } from 'react-router'
+import { Navigate, useNavigate } from 'react-router'
+import { PanelLeftClose, PanelLeftOpen } from 'lucide-react'
+import ChannelFilter from '@/components/ChannelFilter'
 import ChatPanel from '@/components/ChatPanel'
+import ChatSearch from '@/components/ChatSearch'
 import ConversationList from '@/components/ConversationList'
+import Logo from '@/components/Logo'
 import MyInvites from '@/components/MyInvites'
+import SettingsMenu from '@/components/SettingsMenu'
 import ShopSwitcher from '@/components/ShopSwitcher'
-import { Radio, Users } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { useAuth } from '@/lib/auth-context'
+import { useChatListSize } from '@/lib/chat-list-size'
 import { useCurrentShop } from '@/lib/current-shop'
 import {
+  CHANNEL_INFO,
+  filterByChannel,
   getConversations,
   listenToConversations,
   markConversationRead,
   messagePreview,
+  searchConversations,
+  type ChannelFilterValue,
   type ConversationChange,
   type ConversationSummary,
   type Message,
 } from '@/lib/inbox'
 import { supabase } from '@/lib/supabase'
+import { cn } from '@/lib/utils'
 
 function errorText(err: unknown, fallback: string) {
   return err instanceof Error ? err.message : fallback
@@ -34,6 +44,9 @@ export default function InboxPage() {
   const { shops, shop, switchShop, reload: reloadShops, error: shopError } = useCurrentShop()
   const [error, setError] = useState<string | null>(null)
   const [conversations, setConversations] = useState<ConversationSummary[] | null>(null)
+  const [search, setSearch] = useState('')
+  const [channelFilter, setChannelFilter] = useState<ChannelFilterValue>('all')
+  const { minimized, toggle: toggleMinimized } = useChatListSize()
   const [selectedId, setSelectedId] = useState<string | null>(null)
   // The live listener reads the open chat from here (so it doesn't restart on every click).
   const selectedIdRef = useRef<string | null>(null)
@@ -82,6 +95,8 @@ export default function InboxPage() {
     if (id === shopId) return
     setSelectedId(null)
     setConversations(null)
+    setSearch('')
+    setChannelFilter('all')
     switchShop(id)
   }
 
@@ -125,13 +140,13 @@ export default function InboxPage() {
 
   if (error || shopError) {
     return (
-      <div className="flex min-h-screen items-center justify-center text-red-600">{error ?? shopError}</div>
+      <div className="flex min-h-screen items-center justify-center text-destructive">{error ?? shopError}</div>
     )
   }
 
   if (shop === undefined || shops === null) {
     return (
-      <div className="flex min-h-screen items-center justify-center text-slate-500">Loading…</div>
+      <div className="flex min-h-screen items-center justify-center text-muted-foreground">Loading…</div>
     )
   }
 
@@ -141,39 +156,67 @@ export default function InboxPage() {
   }
 
   const selected = conversations?.find((c) => c.id === selectedId) ?? null
+  const found = searchConversations(filterByChannel(conversations ?? [], channelFilter), search)
+  const channelLabel = channelFilter === 'all' ? '' : `${CHANNEL_INFO[channelFilter].label} `
+  const noteClass = cn('text-center text-sm break-words text-muted-foreground', minimized ? 'px-1 py-4' : 'p-6')
 
   return (
-    <div className="flex h-dvh flex-col bg-slate-100">
-      <header className="flex items-center justify-between gap-3 border-b bg-white px-4 py-3 md:px-6">
-        <div className="flex min-w-0 items-center gap-3">
-          <h1 className="hidden text-xl font-bold text-blue-600 sm:block">MuyChat</h1>
+    <div className="flex h-dvh flex-col bg-background">
+      {/* Logo | search | shop + settings. On phones the search gets its own row. */}
+      <header className="brand-bar grid grid-cols-[auto_minmax(0,1fr)] items-center gap-3 px-4 py-3 sm:grid-cols-[auto_minmax(0,1fr)_auto] sm:gap-4 md:px-6 lg:grid-cols-[1fr_minmax(0,28rem)_1fr]">
+        <h1 aria-label="MuyChat" className="justify-self-start">
+          <Logo light compact />
+        </h1>
+        {/* On phones an open chat fills the screen, so the search is hidden then. */}
+        <ChatSearch
+          value={search}
+          onChange={setSearch}
+          className={cn('order-last col-span-2 sm:order-none sm:col-span-1', selected && 'hidden md:block')}
+        />
+        <div className="flex min-w-0 items-center justify-end gap-2 sm:col-start-3">
           <ShopSwitcher shops={shops} current={shop} onSwitch={handleSwitchShop} />
-        </div>
-        <div className="flex items-center gap-3">
-          <span className="hidden text-sm text-slate-500 sm:inline">{session?.user.email}</span>
-          {/* Icon only on phones, icon + word on bigger screens. */}
-          <Button variant="outline" nativeButton={false} render={<Link to="/team" />} aria-label="Team">
-            <Users /> <span className="hidden sm:inline">Team</span>
-          </Button>
-          <Button variant="outline" nativeButton={false} render={<Link to="/channels" />} aria-label="Channels">
-            <Radio /> <span className="hidden sm:inline">Channels</span>
-          </Button>
-          <Button variant="outline" onClick={handleLogout}>
-            Log out
-          </Button>
+          <SettingsMenu email={session?.user.email} onLogout={handleLogout} />
         </div>
       </header>
-      <MyInvites className="border-b bg-white px-4 py-2 md:px-6" onJoined={(invite) => handleJoined(invite.shopId)} />
+      <MyInvites className="border-b bg-card px-4 py-2 md:px-6" onJoined={(invite) => handleJoined(invite.shopId)} />
       <main className="flex min-h-0 flex-1">
         {/* Chat list: always on desktop; on phones only when no chat is open. */}
         <aside
-          className={`w-full overflow-y-auto border-r bg-white md:block md:w-80 lg:w-96 ${selected ? 'hidden' : 'block'}`}
-        >
-          {conversations === null ? (
-            <p className="p-6 text-center text-sm text-slate-500">Loading chats…</p>
-          ) : (
-            <ConversationList conversations={conversations} selectedId={selectedId} onSelect={handleSelect} />
+          className={cn(
+            'w-full shrink-0 flex-col border-r bg-card md:flex',
+            minimized ? 'md:w-20' : 'md:w-80 lg:w-96',
+            selected ? 'hidden' : 'flex',
           )}
+        >
+          {/* Filters + minimize button (no minimize on phones: the list fills the screen). */}
+          <div className={cn('flex shrink-0 items-center gap-1 border-b px-3 py-2', minimized && 'flex-col-reverse')}>
+            <ChannelFilter value={channelFilter} onChange={setChannelFilter} minimized={minimized} />
+            <Button
+              variant="ghost"
+              size="icon"
+              onClick={toggleMinimized}
+              aria-label={minimized ? 'Expand chat list' : 'Minimize chat list'}
+              aria-expanded={!minimized}
+              className="hidden md:inline-flex"
+            >
+              {minimized ? <PanelLeftOpen /> : <PanelLeftClose />}
+            </Button>
+          </div>
+          <div className="min-h-0 flex-1 overflow-y-auto">
+            {conversations === null ? (
+              <p className={noteClass}>{minimized ? 'Loading…' : 'Loading chats…'}</p>
+            ) : conversations.length > 0 && found.length === 0 ? (
+              <p className={noteClass}>
+                {minimized
+                  ? 'No chats'
+                  : search.trim()
+                    ? `No ${channelLabel}chats found for “${search.trim()}”.`
+                    : `No ${channelLabel}chats yet.`}
+              </p>
+            ) : (
+              <ConversationList conversations={found} selectedId={selectedId} onSelect={handleSelect} minimized={minimized} />
+            )}
+          </div>
         </aside>
 
         {/* Chat panel: on phones only when a chat is open. */}
@@ -182,11 +225,13 @@ export default function InboxPage() {
             <ChatPanel
               key={selected.id}
               conversation={selected}
+              myUserId={session?.user.id}
+              canChangeAll={shop.role !== 'staff'}
               onBack={() => setSelectedId(null)}
               onSent={(message) => handleSent(selected.id, message)}
             />
           ) : (
-            <div className="flex h-full items-center justify-center text-slate-500">
+            <div className="flex h-full items-center justify-center p-6 text-center font-heading text-3xl font-bold text-foreground">
               Pick a chat on the left to start.
             </div>
           )}

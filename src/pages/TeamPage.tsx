@@ -26,9 +26,9 @@ function errorText(err: unknown, fallback: string) {
 }
 
 const ROLE_STYLE: Record<ShopRole, string> = {
-  owner: 'bg-amber-100 text-amber-800',
-  admin: 'bg-blue-100 text-blue-700',
-  staff: 'bg-slate-100 text-slate-600',
+  owner: 'bg-primary text-primary-foreground',
+  admin: 'bg-secondary text-secondary-foreground',
+  staff: 'bg-muted text-muted-foreground',
 }
 
 const ROLE_LABEL: Record<ShopRole, string> = { owner: 'Owner', admin: 'Admin', staff: 'Staff' }
@@ -42,7 +42,7 @@ const ROLE_HINT: Record<ShopRole, string> = {
 type PendingConfirm = { kind: 'remove' | 'handover'; member: TeamMember }
 
 function RoleTag({ role }: { role: ShopRole }) {
-  return <span className={`rounded-full px-2 py-0.5 text-xs font-medium capitalize ${ROLE_STYLE[role]}`}>{role}</span>
+  return <span className={`px-2 py-0.5 text-xs font-medium capitalize ${ROLE_STYLE[role]}`}>{role}</span>
 }
 
 export default function TeamPage() {
@@ -153,10 +153,10 @@ export default function TeamPage() {
   }
 
   if (error || shopError) {
-    return <div className="flex min-h-screen items-center justify-center text-red-600">{error ?? shopError}</div>
+    return <div className="flex min-h-screen items-center justify-center text-destructive">{error ?? shopError}</div>
   }
   if (shop === undefined) {
-    return <div className="flex min-h-screen items-center justify-center text-slate-500">Loading…</div>
+    return <div className="flex min-h-screen items-center justify-center text-muted-foreground">Loading…</div>
   }
   if (shop === null) {
     return <Navigate to="/create-shop" replace />
@@ -170,13 +170,13 @@ export default function TeamPage() {
   const rolesICanGive: ShopRole[] = myRole === 'owner' ? ['owner', 'admin', 'staff'] : ['admin', 'staff']
 
   return (
-    <div className="min-h-dvh bg-slate-100">
-      <header className="flex items-center gap-3 border-b bg-white px-4 py-3 md:px-6">
+    <div className="min-h-dvh bg-background">
+      <header className="brand-bar flex items-center gap-3 px-4 py-3 md:px-6">
         <Button variant="ghost" size="icon" nativeButton={false} render={<Link to="/inbox" />} aria-label="Back to inbox">
           <ArrowLeft />
         </Button>
-        <h1 className="text-xl font-bold text-slate-900">Team</h1>
-        <span className="truncate text-slate-500">{shop.name}</span>
+        <h1 className="shrink-0 font-heading text-3xl leading-none font-bold">Team</h1>
+        <span className="truncate text-muted-foreground">{shop.name}</span>
       </header>
 
       <main className="mx-auto flex max-w-2xl flex-col gap-6 p-4 md:p-6">
@@ -218,14 +218,14 @@ export default function TeamPage() {
                         <SelectItem key={r} value={r} className="py-2">
                           <div>
                             <div className="font-medium">{ROLE_LABEL[r]}</div>
-                            <div className="text-xs text-slate-500">{ROLE_HINT[r]}</div>
+                            <div className="text-xs text-muted-foreground">{ROLE_HINT[r]}</div>
                           </div>
                         </SelectItem>
                       ))}
                     </SelectContent>
                   </Select>
                 </div>
-                {inviteError && <p className="text-sm text-red-600">{inviteError}</p>}
+                {inviteError && <p className="text-sm text-destructive">{inviteError}</p>}
                 {invited && <p className="text-sm text-green-700">✓ Invite sent to {invited}.</p>}
                 <Button type="submit" disabled={!email.trim() || inviting}>
                   {inviting ? 'Sending…' : 'Send invite'}
@@ -235,7 +235,7 @@ export default function TeamPage() {
           </Card>
         )}
 
-        {actionError && <p className="text-center text-sm text-red-600">{actionError}</p>}
+        {actionError && <p className="text-center text-sm text-destructive">{actionError}</p>}
 
         <Card>
           <CardHeader>
@@ -249,12 +249,12 @@ export default function TeamPage() {
             <ul className="divide-y">
               {members.map((m) => (
                 <li key={m.userId} className="flex items-center gap-3 py-3">
-                  <div className="flex size-9 shrink-0 items-center justify-center rounded-full bg-slate-200 font-semibold text-slate-600 uppercase">
+                  <div className="flex size-9 shrink-0 items-center justify-center bg-secondary/50 font-semibold text-foreground uppercase">
                     {m.email.charAt(0)}
                   </div>
-                  <div className="min-w-0 flex-1 truncate text-slate-900">
+                  <div className="min-w-0 flex-1 truncate text-foreground">
                     {m.email}
-                    {m.userId === userId && <span className="text-slate-400"> (you)</span>}
+                    {m.userId === userId && <span className="text-muted-foreground"> (you)</span>}
                   </div>
                   {canRemove(m) ? (
                     <Select
@@ -271,7 +271,7 @@ export default function TeamPage() {
                           <SelectItem key={r} value={r} className="py-2">
                             <div>
                               <div className="font-medium">{ROLE_LABEL[r]}</div>
-                              <div className="text-xs text-slate-500">{ROLE_HINT[r]}</div>
+                              <div className="text-xs text-muted-foreground">{ROLE_HINT[r]}</div>
                             </div>
                           </SelectItem>
                         ))}
@@ -281,7 +281,7 @@ export default function TeamPage() {
                     <RoleTag role={m.role} />
                   )}
                   {canRemove(m) && (
-                    <Button variant="ghost" size="sm" className="text-red-600" onClick={() => ask({ kind: 'remove', member: m })}>
+                    <Button variant="ghost" size="sm" className="text-destructive" onClick={() => ask({ kind: 'remove', member: m })}>
                       Remove
                     </Button>
                   )}
@@ -300,7 +300,7 @@ export default function TeamPage() {
               <ul className="divide-y">
                 {invites.map((i) => (
                   <li key={i.id} className="flex items-center gap-3 py-3">
-                    <div className="min-w-0 flex-1 truncate text-slate-700">{i.email}</div>
+                    <div className="min-w-0 flex-1 truncate text-foreground">{i.email}</div>
                     <RoleTag role={i.role} />
                     {canManage && (
                       <Button variant="ghost" size="sm" onClick={() => handleCancel(i)}>
@@ -323,7 +323,7 @@ export default function TeamPage() {
               title: `Hand over ${shop.name}?`,
               description: (
                 <>
-                  <span className="font-medium text-slate-900">{confirm.member.email}</span> becomes the owner and you
+                  <span className="font-medium text-foreground">{confirm.member.email}</span> becomes the owner and you
                   become an admin. A shop has one owner, and only they can give it back.
                 </>
               ),
@@ -334,7 +334,7 @@ export default function TeamPage() {
               title: `Remove from ${shop.name}?`,
               description: (
                 <>
-                  <span className="font-medium text-slate-900">{confirm?.member.email}</span> can no longer see or
+                  <span className="font-medium text-foreground">{confirm?.member.email}</span> can no longer see or
                   answer this shop's chats. You can invite them again later.
                 </>
               ),

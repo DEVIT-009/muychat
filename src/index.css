@@ -2,11 +2,14 @@
 @import "tw-animate-css";
 @import "shadcn/tailwind.css";
 @import "@fontsource-variable/geist";
+@import "@fontsource-variable/archivo/wdth.css";
 
 @custom-variant dark (&:is(.dark *));
 
 @theme inline {
-    --font-heading: var(--font-sans);
+    /* Titles: tall and narrow. Use `font-heading font-bold`; body text stays Geist. */
+    --font-heading: 'Archivo Variable', 'Geist Variable', sans-serif;
+    --font-heading--font-variation-settings: "wdth" 68;
     --font-sans: 'Geist Variable', sans-serif;
     --color-sidebar-ring: var(--sidebar-ring);
     --color-sidebar-border: var(--sidebar-border);
@@ -21,6 +24,7 @@
     --color-chart-3: var(--chart-3);
     --color-chart-2: var(--chart-2);
     --color-chart-1: var(--chart-1);
+    --color-bubble: var(--bubble);
     --color-ring: var(--ring);
     --color-input: var(--input);
     --color-border: var(--border);
@@ -48,39 +52,41 @@
     --radius-4xl: calc(var(--radius) * 2.6);
 }
 
+/* Brand: cream #F4F0EB, rose #D5B0B0, slate #3B3B5E, navy #1A1D46 */
 :root {
-    --background: oklch(1 0 0);
-    --foreground: oklch(0.145 0 0);
-    --card: oklch(1 0 0);
-    --card-foreground: oklch(0.145 0 0);
-    --popover: oklch(1 0 0);
-    --popover-foreground: oklch(0.145 0 0);
-    --primary: oklch(0.205 0 0);
-    --primary-foreground: oklch(0.985 0 0);
-    --secondary: oklch(0.97 0 0);
-    --secondary-foreground: oklch(0.205 0 0);
-    --muted: oklch(0.97 0 0);
-    --muted-foreground: oklch(0.556 0 0);
-    --accent: oklch(0.97 0 0);
-    --accent-foreground: oklch(0.205 0 0);
+    --bubble: #3b3b5e;
+    --background: #f4f0eb;
+    --foreground: #1a1d46;
+    --card: #ffffff;
+    --card-foreground: #1a1d46;
+    --popover: #ffffff;
+    --popover-foreground: #1a1d46;
+    --primary: #1a1d46;
+    --primary-foreground: #ffffff;
+    --secondary: #d5b0b0;
+    --secondary-foreground: #1a1d46;
+    --muted: #ece6df;
+    --muted-foreground: #5f5e78;
+    --accent: #f5eaea;
+    --accent-foreground: #1a1d46;
     --destructive: oklch(0.577 0.245 27.325);
-    --border: oklch(0.922 0 0);
-    --input: oklch(0.922 0 0);
-    --ring: oklch(0.708 0 0);
-    --chart-1: oklch(0.87 0 0);
-    --chart-2: oklch(0.556 0 0);
-    --chart-3: oklch(0.439 0 0);
+    --border: #e4dcd3;
+    --input: #cfc6bd;
+    --ring: #3b3b5e;
+    --chart-1: #d5b0b0;
+    --chart-2: #3b3b5e;
+    --chart-3: #1a1d46;
     --chart-4: oklch(0.371 0 0);
     --chart-5: oklch(0.269 0 0);
-    --radius: 0.625rem;
-    --sidebar: oklch(0.985 0 0);
-    --sidebar-foreground: oklch(0.145 0 0);
-    --sidebar-primary: oklch(0.205 0 0);
-    --sidebar-primary-foreground: oklch(0.985 0 0);
-    --sidebar-accent: oklch(0.97 0 0);
-    --sidebar-accent-foreground: oklch(0.205 0 0);
-    --sidebar-border: oklch(0.922 0 0);
-    --sidebar-ring: oklch(0.708 0 0);
+    --radius: 0px; /* flat look: square corners everywhere */
+    --sidebar: #ffffff;
+    --sidebar-foreground: #1a1d46;
+    --sidebar-primary: #1a1d46;
+    --sidebar-primary-foreground: #ffffff;
+    --sidebar-accent: #f5eaea;
+    --sidebar-accent-foreground: #1a1d46;
+    --sidebar-border: #e4dcd3;
+    --sidebar-ring: #3b3b5e;
 }
 
 .dark {
@@ -127,4 +133,58 @@
   html {
     @apply font-sans;
     }
+}
+
+/* Navy top bars. Buttons inside pick up these colors. */
+@layer components {
+  .font-heading {
+    word-spacing: 0.1em; /* narrow letters need clearer gaps between words */
+  }
+  .brand-bar {
+    --foreground: #ffffff;
+    --card: #2a2c55;
+    --muted: #3b3b5e;
+    --muted-foreground: #d5b0b0;
+    --border: #4b4c72;
+    --ring: #d5b0b0;
+    background-color: #1a1d46;
+    color: #ffffff;
+  }
+  /* Cursor of TypingText, on the last typed letter. It floats, so it never moves
+     the text. Blinks 4 times after typing, then goes. */
+  .typing-cursor {
+    position: relative;
+  }
+  .typing-cursor::after {
+    content: '';
+    position: absolute;
+    top: 0.15em;
+    left: calc(100% + 0.05em);
+    width: 0.07em;
+    height: 0.8em;
+    background-color: #d5b0b0;
+    visibility: visible;
+  }
+  .typing-cursor-start::after {
+    left: 0;
+  }
+  .typing-cursor-done::after {
+    visibility: hidden;
+    animation: typing-cursor-blink 0.9s step-end 4;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .typing-cursor::after {
+      display: none;
+    }
+  }
+}
+
+@keyframes typing-cursor-blink {
+  0% {
+    visibility: visible;
+  }
+  50%,
+  100% {
+    visibility: hidden;
+  }
 }

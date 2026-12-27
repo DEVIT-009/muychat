@@ -40,10 +40,10 @@ export default function SetPasswordPage() {
   }
 
   return (
-    <div className="flex min-h-screen items-center justify-center bg-slate-100 p-4">
-      <Card className="w-full max-w-sm">
+    <div className="flex min-h-screen items-center justify-center bg-primary p-4">
+      <Card className="w-full max-w-sm [--card-spacing:--spacing(6)]">
         <CardHeader>
-          <CardTitle className="text-2xl">Welcome to MuyChat</CardTitle>
+          <CardTitle className="text-5xl">Welcome to MuyChat</CardTitle>
           <CardDescription>
             Choose a password for <span className="font-medium">{session?.user.email}</span>.
           </CardDescription>
@@ -71,7 +71,7 @@ export default function SetPasswordPage() {
                 onChange={(e) => setConfirm(e.target.value)}
               />
             </div>
-            {error && <p className="text-sm text-red-600">{error}</p>}
+            {error && <p className="text-sm text-destructive">{error}</p>}
             <Button type="submit" disabled={saving}>
               {saving ? 'Saving…' : 'Save password'}
             </Button>

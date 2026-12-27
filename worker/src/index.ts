@@ -13,6 +13,10 @@
 //                                    user, send it to Telegram / Messenger,
 //                                    then save it.
 // POST /messages/send-file           The app sends a photo/file (form data).
+// POST /messages/edit                Change a sent message (Telegram only).
+// POST /messages/remove              Remove a sent message: for everyone
+//                                    (Telegram, 48 hours) or only in MuyChat.
+// GET  /customers/:id/photo          The app gets a customer's profile photo.
 // GET  /files/:messageId             The app gets a message's photo/file, if
 //                                    the user can see that message.
 // POST /shops/invite                 Owner/admin invites someone by email.
@@ -40,11 +44,13 @@ import {
   getFacebookChannel,
   isValidMetaSignature,
   saveFacebookMessage,
+  saveFacebookSeen,
   sendFacebookFile,
   sendFacebookText,
   unsubscribePage,
   type MetaWebhookBody,
 } from './facebook'
+import { customerPhotoKey, type CustomerForPhoto } from './customer-photo'
 import { cleanFileName, kindForUpload, MAX_FILE_SIZE, SAFE_IMAGE_TYPES } from './files'
 import { createAdminClient, getAppUser, getChannelSecret, type AppUser, type ChannelSecret } from './supabase'
 import {
@@ -63,7 +69,7 @@ const app = new Hono<{ Bindings: Env }>()
 app.get('/', (c) => c.text('MuyChat worker is running'))
 
 // The browser app may call these from APP_ORIGIN only.
-for (const path of ['/messages/*', '/channels/*', '/shops/*', '/files/*']) {
+for (const path of ['/messages/*', '/channels/*', '/shops/*', '/files/*', '/customers/*']) {
   app.use(path, (c, next) =>
     cors({ origin: c.env.APP_ORIGIN, allowHeaders: ['authorization', 'content-type'], allowMethods: ['GET', 'POST'] })(
       c,
@@ -138,7 +144,8 @@ app.post('/meta/webhook', async (c) => {
       const channel = await getFacebookChannel(db, entry.id)
       if (!channel) continue // unknown or disconnected Page
       for (const event of entry.messaging) {
-        await saveFacebookMessage(db, c.env.FILES, channel, event)
+        if (event.read) await saveFacebookSeen(db, channel, event)
+        else await saveFacebookMessage(db, c.env.FILES, channel, event)
       }
     }
   } catch (err) {
@@ -410,7 +417,9 @@ app.post('/channels/disconnect', async (c) => {
 // ---------------------------------------------------------------------
 
 // The message fields the app reads.
-const MESSAGE_FIELDS = 'id, sender, sender_user_id, text, created_at, kind, file_key, file_name, file_mime, file_size'
+const MESSAGE_FIELDS =
+  'id, sender, sender_user_id, text, created_at, kind, file_key, file_name, file_mime, file_size, ' +
+  'edited_at, removed_at, removed_for_everyone'
 
 type SendChannelType = 'telegram' | 'facebook'
 
@@ -483,6 +492,7 @@ function telegramSendError(c: Context<{ Bindings: Env }>, err: unknown): Respons
 
 type ShopMessage = {
   externalId: string
+  sentAt: Date // just before sending, so it is never later than the platform's own time ("seen")
   text: string | null
   kind?: string
   fileKey?: string | null
@@ -505,6 +515,7 @@ async function saveShopMessage(env: Env, chat: ChatForSend, user: AppUser, m: Sh
         sender_user_id: user.userId,
         text: m.text,
         external_id: m.externalId,
+        created_at: m.sentAt.toISOString(),
         kind: m.kind ?? 'text',
         file_key: m.fileKey ?? null,
         file_name: m.fileName ?? null,
@@ -537,6 +548,7 @@ app.post('/messages/send', async (c) => {
   }
 
   // 4. Send it to the customer.
+  const sentAt = new Date()
   let externalId: string
   if (chat.channelType === 'facebook') {
     try {
@@ -555,7 +567,7 @@ app.post('/messages/send', async (c) => {
   }
 
   // 5. Save it.
-  const { data: saved, error: saveError } = await saveShopMessage(c.env, chat, user, { externalId, text })
+  const { data: saved, error: saveError } = await saveShopMessage(c.env, chat, user, { externalId, sentAt, text })
   if (saveError) {
     console.error('Sent but could not save', saveError)
     return c.json({ error: 'The message was sent, but could not be saved. Reload the page.' }, 500)
@@ -596,6 +608,7 @@ app.post('/messages/send-file', async (c) => {
   const mime = file.type || 'application/octet-stream'
   const kind = kindForUpload(mime, file.size)
   const bytes = new Uint8Array(await file.arrayBuffer())
+  const sentAt = new Date()
   let externalId: string
   if (chat.channelType === 'facebook') {
     try {
@@ -633,6 +646,7 @@ app.post('/messages/send-file', async (c) => {
   // 5. Save the message.
   const { data: saved, error: saveError } = await saveShopMessage(c.env, chat, user, {
     externalId,
+    sentAt,
     text: chat.channelType === 'telegram' ? caption || null : null,
     kind,
     fileKey,
@@ -647,6 +661,7 @@ app.post('/messages/send-file', async (c) => {
 
   // 6. Messenger: the caption as its own message, right after the file.
   if (chat.channelType === 'facebook' && caption) {
+    const captionSentAt = new Date()
     let captionId: string
     try {
       captionId = await sendFacebookText(chat.secret.bot_token, chat.customerId, caption)
@@ -654,10 +669,203 @@ app.post('/messages/send-file', async (c) => {
       const { error, status } = facebookSendError(err)
       return c.json({ error: `The file was sent, but the text was not. ${error}` }, status)
     }
-    const { error: captionError } = await saveShopMessage(c.env, chat, user, { externalId: captionId, text: caption })
+    const { error: captionError } = await saveShopMessage(c.env, chat, user, {
+      externalId: captionId,
+      sentAt: captionSentAt,
+      text: caption,
+    })
     if (captionError) console.error('Caption sent but could not save', captionError)
   }
   return c.json({ message: saved })
+})
+
+// ---------------------------------------------------------------------
+// Change or remove a message the shop sent.
+// POST /messages/edit    { messageId, text }
+// POST /messages/remove  { messageId, forEveryone }
+// Header: Authorization: Bearer <Supabase access token>
+// Answers { message } or { error }.
+// Staff: only their own messages. Owner/admin: every shop message.
+// Telegram: bots may edit their messages, and delete them for 48 hours.
+// Facebook: Pages cannot edit or unsend, so "remove" only works in MuyChat.
+// ---------------------------------------------------------------------
+
+type SentMessage = {
+  id: string
+  shop_id: string
+  conversation_id: string
+  sender: string
+  sender_user_id: string | null
+  kind: string
+  external_id: string | null
+  file_key: string | null
+  removed_at: string | null
+}
+
+// Loads a message this user may change, or an error response.
+async function loadSentMessage(
+  c: Context<{ Bindings: Env }>,
+  user: AppUser,
+  messageId: unknown,
+): Promise<SentMessage | Response> {
+  if (typeof messageId !== 'string' || !UUID.test(messageId)) return c.json({ error: 'Message not found.' }, 404)
+  // AS THE USER: RLS only finds it if they work at that shop.
+  const { data, error } = await user.userDb
+    .from('messages')
+    .select('id, shop_id, conversation_id, sender, sender_user_id, kind, external_id, file_key, removed_at')
+    .eq('id', messageId)
+    .maybeSingle()
+  if (error) return c.json({ error: error.message }, 500)
+  const message = data as SentMessage | null
+  if (!message) return c.json({ error: 'Message not found.' }, 404)
+  if (message.sender !== 'shop') return c.json({ error: 'You can only change messages your shop sent.' }, 403)
+  if (message.removed_at) return c.json({ error: 'This message is already removed.' }, 409)
+
+  if (message.sender_user_id !== user.userId) {
+    const { data: allowed, error: roleError } = await user.userDb.rpc('has_shop_role', {
+      p_shop_id: message.shop_id,
+      p_roles: ['owner', 'admin'],
+    })
+    if (roleError) return c.json({ error: roleError.message }, 500)
+    if (!allowed) return c.json({ error: 'You can only change messages you sent yourself.' }, 403)
+  }
+  return message
+}
+
+app.post('/messages/edit', async (c) => {
+  const user = await getAppUser(c)
+  if (!user) return c.json({ error: 'Please log in again.' }, 401)
+  const body = (await c.req.json().catch(() => null)) as { messageId?: unknown; text?: unknown } | null
+  const text = typeof body?.text === 'string' ? body.text.trim() : ''
+
+  const message = await loadSentMessage(c, user, body?.messageId)
+  if (message instanceof Response) return message
+  const isText = message.kind === 'text'
+  if (isText && !text) return c.json({ error: 'Message is empty.' }, 400)
+  const max = isText ? MAX_TEXT : MAX_CAPTION
+  if (text.length > max) return c.json({ error: `Message is too long (max ${max} characters).` }, 400)
+
+  const chat = await loadChatForSend(c, user, message.conversation_id)
+  if (chat instanceof Response) return chat
+  if (chat.channelType !== 'telegram') {
+    return c.json({ error: 'Facebook does not let Pages edit a message after it is sent.' }, 422)
+  }
+  if (!message.external_id) return c.json({ error: 'This message cannot be edited.' }, 422)
+
+  const api = botFromSecret(chat.secret).api
+  const telegramId = Number(message.external_id)
+  try {
+    if (isText) await api.editMessageText(chat.customerId, telegramId, text)
+    else await api.editMessageCaption(chat.customerId, telegramId, { caption: text })
+  } catch (err) {
+    const reason = err instanceof GrammyError ? err.description : ''
+    if (/message to edit not found|can't be edited/i.test(reason)) {
+      return c.json({ error: 'Telegram cannot edit this message any more.' }, 422)
+    }
+    // "not modified" = Telegram already has exactly this text.
+    if (!/not modified/i.test(reason)) return telegramSendError(c, err)
+  }
+
+  const { data: saved, error } = await createAdminClient(c.env)
+    .from('messages')
+    .update({ text: text || null, edited_at: new Date().toISOString() })
+    .eq('id', message.id)
+    .is('removed_at', null)
+    .select(MESSAGE_FIELDS)
+    .single()
+  if (error) {
+    console.error('Edited but could not save', error)
+    return c.json({ error: 'The message was edited, but could not be saved. Reload the page.' }, 500)
+  }
+  return c.json({ message: saved })
+})
+
+app.post('/messages/remove', async (c) => {
+  const user = await getAppUser(c)
+  if (!user) return c.json({ error: 'Please log in again.' }, 401)
+  const body = (await c.req.json().catch(() => null)) as { messageId?: unknown; forEveryone?: unknown } | null
+  const forEveryone = body?.forEveryone === true
+
+  const message = await loadSentMessage(c, user, body?.messageId)
+  if (message instanceof Response) return message
+
+  // 1. In the customer's chat.
+  if (forEveryone) {
+    const chat = await loadChatForSend(c, user, message.conversation_id)
+    if (chat instanceof Response) return chat
+    if (chat.channelType !== 'telegram') {
+      return c.json({ error: "Facebook does not let Pages remove a message from the customer's chat." }, 422)
+    }
+    if (!message.external_id) return c.json({ error: 'This message cannot be removed for everyone.' }, 422)
+    try {
+      await botFromSecret(chat.secret).api.deleteMessage(chat.customerId, Number(message.external_id))
+    } catch (err) {
+      const reason = err instanceof GrammyError ? err.description : ''
+      if (/can't be deleted/i.test(reason)) {
+        return c.json({ error: 'Telegram only removes messages for everyone within 48 hours.' }, 422)
+      }
+      // "not found" = already gone there.
+      if (!/message to delete not found/i.test(reason)) return telegramSendError(c, err)
+    }
+  }
+
+  // 2. In MuyChat: erase the text and file, keep a "removed" note.
+  const { data: saved, error } = await createAdminClient(c.env)
+    .from('messages')
+    .update({
+      text: null,
+      file_key: null,
+      file_name: null,
+      removed_at: new Date().toISOString(),
+      removed_by: user.userId,
+      removed_for_everyone: forEveryone,
+    })
+    .eq('id', message.id)
+    .select(MESSAGE_FIELDS)
+    .single()
+  if (error) {
+    console.error('Could not save the removal', error)
+    return c.json({ error: 'Could not remove the message in MuyChat. Try again.' }, 500)
+  }
+  // Files staff uploaded belong to one message only. (Files that came from
+  // Telegram/Facebook can be shared by several messages: those stay.)
+  if (message.file_key?.startsWith('uploads/')) {
+    await c.env.FILES.delete(message.file_key).catch((err) => console.error('Could not delete the file', err))
+  }
+  return c.json({ message: saved })
+})
+
+// ---------------------------------------------------------------------
+// Get a customer's profile photo.
+// GET /customers/:id/photo   Header: Authorization: Bearer <Supabase access token>
+// The customer is loaded AS THE USER (RLS). Answers the picture, 204 if they
+// have none, or { error }.
+// ---------------------------------------------------------------------
+
+app.get('/customers/:id/photo', async (c) => {
+  const user = await getAppUser(c)
+  if (!user) return c.json({ error: 'Please log in again.' }, 401)
+  const customerId = c.req.param('id')
+  if (!UUID.test(customerId)) return c.json({ error: 'Customer not found.' }, 404)
+
+  const { data, error } = await user.userDb
+    .from('customers')
+    .select('id, external_id, channel_id, avatar_key, avatar_checked_at, channel:channels(type)')
+    .eq('id', customerId)
+    .maybeSingle()
+  if (error) return c.json({ error: error.message }, 500)
+  if (!data) return c.json({ error: 'Customer not found.' }, 404)
+
+  const key = await customerPhotoKey(createAdminClient(c.env), c.env.FILES, data as unknown as CustomerForPhoto)
+  const object = key ? await c.env.FILES.get(key) : null
+  const mime = object?.httpMetadata?.contentType ?? ''
+  if (!object || !SAFE_IMAGE_TYPES.includes(mime)) return c.body(null, 204)
+  return c.body(object.body, 200, {
+    'content-type': mime,
+    'content-length': String(object.size),
+    'cache-control': 'private, max-age=86400',
+    'x-content-type-options': 'nosniff',
+  })
 })
 
 // ---------------------------------------------------------------------

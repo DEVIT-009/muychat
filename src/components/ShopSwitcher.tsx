@@ -27,9 +27,9 @@ export default function ShopSwitcher({ shops, current, onSwitch }: Props) {
       <DropdownMenuTrigger
         render={<Button variant="outline" className="max-w-56 min-w-0 justify-between gap-2" aria-label="Switch shop" />}
       >
-        <Store className="text-slate-400" />
-        <span className="truncate font-medium text-slate-700">{current.name}</span>
-        <ChevronDown className="text-slate-400" />
+        <Store className="text-muted-foreground" />
+        <span className="truncate">{current.name}</span>
+        <ChevronDown className="text-muted-foreground" />
       </DropdownMenuTrigger>
       <DropdownMenuContent className="w-64">
         <DropdownMenuGroup>
@@ -38,9 +38,9 @@ export default function ShopSwitcher({ shops, current, onSwitch }: Props) {
             <DropdownMenuItem key={s.id} onClick={() => onSwitch(s.id)} className="gap-2 py-2">
               <div className="min-w-0 flex-1">
                 <div className="truncate font-medium">{s.name}</div>
-                <div className="text-xs text-slate-500 capitalize">{s.role}</div>
+                <div className="text-xs text-muted-foreground capitalize">{s.role}</div>
               </div>
-              {s.id === current.id && <Check className="text-blue-600" />}
+              {s.id === current.id && <Check className="text-primary" />}
             </DropdownMenuItem>
           ))}
         </DropdownMenuGroup>

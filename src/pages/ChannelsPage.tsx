@@ -97,10 +97,10 @@ export default function ChannelsPage() {
   }
 
   if (error || shopError) {
-    return <div className="flex min-h-screen items-center justify-center text-red-600">{error ?? shopError}</div>
+    return <div className="flex min-h-screen items-center justify-center text-destructive">{error ?? shopError}</div>
   }
   if (shop === undefined) {
-    return <div className="flex min-h-screen items-center justify-center text-slate-500">Loading…</div>
+    return <div className="flex min-h-screen items-center justify-center text-muted-foreground">Loading…</div>
   }
   if (shop === null) {
     return <Navigate to="/create-shop" replace />
@@ -109,13 +109,13 @@ export default function ChannelsPage() {
   const canManage = role === 'owner' || role === 'admin'
 
   return (
-    <div className="min-h-dvh bg-slate-100">
-      <header className="flex items-center gap-3 border-b bg-white px-4 py-3 md:px-6">
+    <div className="min-h-dvh bg-background">
+      <header className="brand-bar flex items-center gap-3 px-4 py-3 md:px-6">
         <Button variant="ghost" size="icon" nativeButton={false} render={<Link to="/inbox" />} aria-label="Back to inbox">
           <ArrowLeft />
         </Button>
-        <h1 className="text-xl font-bold text-slate-900">Channels</h1>
-        <span className="truncate text-slate-500">{shop.name}</span>
+        <h1 className="shrink-0 font-heading text-3xl leading-none font-bold">Channels</h1>
+        <span className="truncate text-muted-foreground">{shop.name}</span>
       </header>
 
       <main className="mx-auto flex max-w-2xl flex-col gap-6 p-4 md:p-6">
@@ -126,26 +126,26 @@ export default function ChannelsPage() {
           </CardHeader>
           <CardContent>
             {channels === null || channels.length === 0 ? (
-              <p className="text-sm text-slate-500">No channels yet.</p>
+              <p className="text-sm text-muted-foreground">No channels yet.</p>
             ) : (
               <ul className="divide-y">
                 {channels.map((ch) => (
                   <li key={ch.id} className="flex items-center gap-3 py-3">
                     <ChannelBadge channel={ch.type} className="size-6" />
                     <div className="min-w-0 flex-1">
-                      <div className="truncate font-medium text-slate-900">{ch.name}</div>
-                      <div className="text-xs text-slate-500">{CHANNEL_INFO[ch.type].label}</div>
+                      <div className="truncate font-heading text-lg leading-tight font-bold text-foreground">{ch.name}</div>
+                      <div className="text-xs text-muted-foreground">{CHANNEL_INFO[ch.type].label}</div>
                     </div>
                     {ch.connectedAt ? (
                       <>
-                        <span className="rounded-full bg-green-100 px-2 py-0.5 text-xs font-medium text-green-700">
+                        <span className="bg-green-100 px-2 py-0.5 text-xs font-medium text-green-700">
                           Connected
                         </span>
                         {canManage && (
                           <Button
                             variant="ghost"
                             size="sm"
-                            className="text-red-600"
+                            className="text-destructive"
                             disabled={busyId === ch.id}
                             onClick={() => {
                               setToDisconnect(ch)
@@ -157,7 +157,7 @@ export default function ChannelsPage() {
                         )}
                       </>
                     ) : (
-                      <span className="rounded-full bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-500">
+                      <span className="bg-muted px-2 py-0.5 text-xs font-medium text-muted-foreground">
                         Not connected
                       </span>
                     )}
@@ -165,7 +165,7 @@ export default function ChannelsPage() {
                 ))}
               </ul>
             )}
-            {listError && <p className="mt-2 text-sm text-red-600">{listError}</p>}
+            {listError && <p className="mt-2 text-sm text-destructive">{listError}</p>}
           </CardContent>
         </Card>
 
@@ -176,12 +176,12 @@ export default function ChannelsPage() {
               <CardDescription>Messenger chats with your Page come into this inbox.</CardDescription>
             </CardHeader>
             <CardContent className="flex flex-col gap-3">
-              <ol className="list-decimal space-y-1 pl-5 text-sm text-slate-600">
+              <ol className="list-decimal space-y-1 pl-5 text-sm text-muted-foreground">
                 <li>Log in with the Facebook account that manages your Page.</li>
                 <li>When Facebook asks, tick your Page and allow everything MuyChat asks for.</li>
                 <li>Back here, pick the Page to connect.</li>
               </ol>
-              {facebookError && <p className="text-sm text-red-600">{facebookError}</p>}
+              {facebookError && <p className="text-sm text-destructive">{facebookError}</p>}
               {facebookConnected && (
                 <p className="text-sm text-green-700">
                   ✓ {facebookConnected} is connected. Send your Page a message on Messenger to try it.
@@ -206,10 +206,10 @@ export default function ChannelsPage() {
               <CardDescription>Customers message your bot; your team answers here.</CardDescription>
             </CardHeader>
             <CardContent>
-              <ol className="mb-4 list-decimal space-y-1 pl-5 text-sm text-slate-600">
+              <ol className="mb-4 list-decimal space-y-1 pl-5 text-sm text-muted-foreground">
                 <li>
                   In Telegram, open <span className="font-medium">@BotFather</span> and send{' '}
-                  <code className="rounded bg-slate-100 px-1">/newbot</code> (or use a bot you already have).
+                  <code className="bg-muted px-1">/newbot</code> (or use a bot you already have).
                 </li>
                 <li>Copy the token it gives you (looks like 123456789:AA…).</li>
                 <li>Paste it below. Only the bot server keeps it; your staff can't see it.</li>
@@ -226,7 +226,7 @@ export default function ChannelsPage() {
                     onChange={(e) => setToken(e.target.value)}
                   />
                 </div>
-                {connectError && <p className="text-sm text-red-600">{connectError}</p>}
+                {connectError && <p className="text-sm text-destructive">{connectError}</p>}
                 {connected && (
                   <p className="text-sm text-green-700">
                     ✓ {connected} is connected. Send it a message in Telegram to try it.
@@ -239,7 +239,7 @@ export default function ChannelsPage() {
             </CardContent>
           </Card>
         ) : (
-          <p className="text-center text-sm text-slate-500">Only the shop owner or an admin can connect channels.</p>
+          <p className="text-center text-sm text-muted-foreground">Only the shop owner or an admin can connect channels.</p>
         )}
       </main>
 
