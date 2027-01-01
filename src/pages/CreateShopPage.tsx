@@ -1,5 +1,8 @@
 import { useState, type FormEvent } from 'react'
 import { Link, useNavigate } from 'react-router'
+import AccountMenu from '@/components/AccountMenu'
+import Logo from '@/components/Logo'
+import LogoBackdrop from '@/components/LogoBackdrop'
 import MyInvites from '@/components/MyInvites'
 import { Button } from '@/components/ui/button'
 import {
@@ -13,11 +16,10 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { saveCurrentShopId, useCurrentShop } from '@/lib/current-shop'
 import { createShop } from '@/lib/shop'
-import { supabase } from '@/lib/supabase'
 
 export default function CreateShopPage() {
   const navigate = useNavigate()
-  const { userId, shops } = useCurrentShop()
+  const { userId, shops, shop: currentShop } = useCurrentShop()
   const hasShops = (shops?.length ?? 0) > 0
 
   // Open this shop when the Inbox loads.
@@ -49,16 +51,21 @@ export default function CreateShopPage() {
     }
   }
 
-  async function handleLogout() {
-    await supabase.auth.signOut()
-    navigate('/login', { replace: true })
-  }
-
   return (
-    <div className="flex min-h-screen flex-col items-center justify-center gap-4 bg-primary p-4">
+    <div className="relative flex min-h-dvh flex-col items-center justify-center gap-4 px-4 py-24">
+      {/* Same navy background with the logo as the login page. */}
+      <div className="brand-bar absolute inset-0 overflow-hidden">
+        <LogoBackdrop className="-top-[8%] -right-[45%] h-[85%] md:-right-[8%] md:h-[115%]" />
+        <Link to="/" className="absolute top-6 left-6 md:top-10 md:left-10">
+          <Logo light className="h-10 md:h-12" />
+        </Link>
+        <div className="absolute top-7 right-6 md:top-11 md:right-10">
+          <AccountMenu shop={currentShop} />
+        </div>
+      </div>
       {/* Invited by a shop? Join it instead of creating one. */}
-      <MyInvites className="w-full max-w-sm bg-card p-3" onJoined={(invite) => openShop(invite.shopId)} />
-      <Card className="w-full max-w-sm [--card-spacing:--spacing(6)]">
+      <MyInvites className="relative w-full max-w-sm bg-card p-3" onJoined={(invite) => openShop(invite.shopId)} />
+      <Card className="relative w-full max-w-sm [--card-spacing:--spacing(6)]">
         <CardHeader>
           <CardTitle className="text-5xl">Create your shop</CardTitle>
           <CardDescription>
@@ -89,8 +96,8 @@ export default function CreateShopPage() {
                 Back to inbox
               </Button>
             ) : (
-              <Button type="button" variant="ghost" onClick={handleLogout}>
-                Log out
+              <Button type="button" variant="ghost" nativeButton={false} render={<Link to="/" />}>
+                Back
               </Button>
             )}
           </form>

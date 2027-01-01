@@ -15,7 +15,8 @@ function loadCurrentShopId(userId: string | undefined) {
 }
 
 // shop: undefined = still loading, null = you have no shop yet.
-// If the saved shop is gone (e.g. you were removed), your first shop is used.
+// If the saved shop is gone (e.g. you were removed), your first shop with a
+// plan is used (or just the first one).
 export function useCurrentShop() {
   const { session } = useAuth()
   const userId = session?.user.id
@@ -46,7 +47,7 @@ export function useCurrentShop() {
   )
 
   const shop: MyShop | null | undefined =
-    shops === null ? undefined : (shops.find((s) => s.id === savedId) ?? shops[0] ?? null)
+    shops === null ? undefined : (shops.find((s) => s.id === savedId) ?? shops.find((s) => s.plan) ?? shops[0] ?? null)
 
   return { userId, shops, shop, switchShop, reload, error }
 }

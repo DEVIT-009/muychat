@@ -1,11 +1,13 @@
 import { useState, type FormEvent } from 'react'
-import { Navigate, useNavigate } from 'react-router'
-import Logo from '@/components/Logo'
-import TypingText from '@/components/TypingText'
+import { Link, Navigate, useNavigate } from 'react-router'
+import AuthLayout from '@/components/AuthLayout'
+import EmailCodeForm from '@/components/EmailCodeForm'
 import { Button } from '@/components/ui/button'
+import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { useAuth } from '@/lib/auth-context'
+import { setRememberMe } from '@/lib/remember-me'
 import { supabase } from '@/lib/supabase'
 
 export default function LoginPage() {
@@ -13,12 +15,14 @@ export default function LoginPage() {
   const { session } = useAuth()
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
+  const [remember, setRemember] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [submitting, setSubmitting] = useState(false)
+  const [needsCode, setNeedsCode] = useState(false)
 
-  // Already logged in → go straight to the inbox.
+  // Logged in (also after typing the email code) → home page.
   if (session) {
-    return <Navigate to="/inbox" replace />
+    return <Navigate to="/" replace />
   }
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
@@ -26,48 +30,36 @@ export default function LoginPage() {
     setError(null)
     setSubmitting(true)
 
-    const { error } = await supabase.auth.signInWithPassword({ email, password })
+    setRememberMe(remember)
+    const { error } = await supabase.auth.signInWithPassword({ email: email.trim(), password })
+
+    // Right password, but they never typed the code from registering: send a new
+    // one. "Too soon" is fine, then the last code still works.
+    if (error?.code === 'email_not_confirmed') {
+      const { error: resendError } = await supabase.auth.resend({ type: 'signup', email: email.trim() })
+      setSubmitting(false)
+      if (resendError && resendError.code !== 'over_email_send_rate_limit') setError(resendError.message)
+      else setNeedsCode(true)
+      return
+    }
 
     setSubmitting(false)
     if (error) {
       setError(error.message)
       return
     }
-    navigate('/inbox', { replace: true })
+    navigate('/', { replace: true })
   }
 
   return (
-    // Two sides on tablets and computers; on phones the message sits above the form.
-    <div className="grid min-h-dvh grid-rows-[auto_1fr] md:grid-cols-2 md:grid-rows-1 lg:grid-cols-[1.25fr_1fr]">
-      <section className="brand-bar relative flex flex-col justify-between gap-10 overflow-hidden p-6 md:p-10 lg:p-14">
-        {/* Big Khmer number one (muy) from the logo, only decoration. */}
-        <svg
-          viewBox="28 16 64 74"
-          fill="none"
-          aria-hidden="true"
-          className="absolute -top-6 -right-10 h-[115%] stroke-card md:-top-[8%] md:-right-[30%] md:h-[85%]"
-        >
-          <path
-            d="M59 44C59 52 54 55 48 55C39 55 34 49 34 42C34 30 45 22 60 22C76 22 86 32 86 47V58C86 74 76 84 60 84C47 84 38 79 35 71"
-            strokeWidth="10.5"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          />
-        </svg>
-        <Logo light className="relative h-10 md:h-12" />
-        <div className="relative">
-          <h1 className="font-heading text-5xl leading-none font-bold whitespace-pre lg:text-7xl xl:text-8xl">
-            {/* Fixed line break, so it doesn't change while the title font loads. */}
-            <TypingText text={'All your chats\nin one inbox'} />
-          </h1>
-          <p className="mt-4 max-w-sm text-base text-muted-foreground lg:text-lg">
-            Answer Facebook and Telegram customers together with your team.
-          </p>
-        </div>
-      </section>
-
-      <main className="flex justify-center bg-card p-6 pt-10 md:items-center md:p-10">
-        <div className="w-full max-w-sm">
+    <AuthLayout
+      headline={'All your chats\nin one inbox'}
+      text="Answer Facebook and Telegram customers together with your team."
+    >
+      {needsCode ? (
+        <EmailCodeForm email={email.trim()} onBack={() => setNeedsCode(false)} />
+      ) : (
+        <>
           <h2 className="font-heading text-4xl leading-none font-bold">Log in</h2>
           <p className="mt-2 mb-8 text-sm text-muted-foreground">Open your shop inbox.</p>
           <form onSubmit={handleSubmit} className="flex flex-col gap-4">
@@ -94,13 +86,32 @@ export default function LoginPage() {
                 onChange={(e) => setPassword(e.target.value)}
               />
             </div>
+            <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+              <Label className="font-normal">
+                <Checkbox checked={remember} onCheckedChange={setRemember} />
+                Remember me
+              </Label>
+              <Link
+                to="/forgot-password"
+                state={{ email: email.trim() }}
+                className="text-sm text-muted-foreground underline underline-offset-4 hover:text-foreground"
+              >
+                Forgot password?
+              </Link>
+            </div>
             {error && <p className="text-sm text-destructive">{error}</p>}
             <Button type="submit" className="w-full" disabled={submitting}>
               {submitting ? 'Logging in…' : 'Log in'}
             </Button>
           </form>
-        </div>
-      </main>
-    </div>
+          <p className="mt-6 text-sm text-muted-foreground">
+            New to MuyChat?{' '}
+            <Link to="/register" className="font-medium text-foreground underline underline-offset-4">
+              Create an account
+            </Link>
+          </p>
+        </>
+      )}
+    </AuthLayout>
   )
 }

@@ -150,6 +150,83 @@
     background-color: #1a1d46;
     color: #ffffff;
   }
+  /* The one special button (GetStartedButton): a chat bubble with a slow moving
+     gradient. The bubble is ::before, so its tail can hang below the button. */
+  .get-started {
+    --tail: 14px;
+    position: relative;
+    isolation: isolate;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.75rem;
+    height: 4rem;
+    margin-bottom: var(--tail);
+    padding-inline: 2rem;
+    color: #1a1d46;
+    outline: none;
+    transition: translate 0.2s ease-out;
+  }
+  .get-started::before {
+    content: '';
+    position: absolute;
+    inset: 0 0 calc(var(--tail) * -1);
+    z-index: -1;
+    background: linear-gradient(100deg, #ffd9a8, #ff9e9e, #e7a4d8, #ff9e9e, #ffd9a8) 0 0 / 300% 100%;
+    clip-path: polygon(
+      0 0,
+      100% 0,
+      100% calc(100% - var(--tail)),
+      44px calc(100% - var(--tail)),
+      20px 100%,
+      20px calc(100% - var(--tail)),
+      0 calc(100% - var(--tail))
+    );
+    animation: get-started-flow 9s linear infinite;
+  }
+  .get-started-arrow {
+    transition: translate 0.2s ease-out;
+  }
+  .get-started:hover {
+    translate: 0 -3px;
+  }
+  .get-started:hover .get-started-arrow {
+    translate: 6px;
+  }
+  .get-started:active {
+    translate: 0 1px;
+  }
+  .get-started:focus-visible {
+    outline: 3px solid #ffffff;
+    outline-offset: 4px;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .get-started,
+    .get-started-arrow {
+      transition: none;
+    }
+    .get-started::before {
+      animation: none;
+    }
+  }
+  /* Reveal: slides up when scrolled into view. */
+  .reveal {
+    opacity: 0;
+    translate: 0 3rem;
+    transition:
+      opacity 0.6s ease-out,
+      translate 0.7s cubic-bezier(0.16, 1, 0.3, 1);
+  }
+  .reveal-shown {
+    opacity: 1;
+    translate: none;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .reveal {
+      opacity: 1;
+      translate: none;
+      transition: none;
+    }
+  }
   /* Cursor of TypingText, on the last typed letter. It floats, so it never moves
      the text. Blinks 4 times after typing, then goes. */
   .typing-cursor {
@@ -176,6 +253,12 @@
     .typing-cursor::after {
       display: none;
     }
+  }
+}
+
+@keyframes get-started-flow {
+  to {
+    background-position: 150% 0;
   }
 }
 

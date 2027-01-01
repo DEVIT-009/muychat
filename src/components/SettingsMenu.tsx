@@ -1,5 +1,5 @@
 import { useNavigate } from 'react-router'
-import { LogOut, Radio, Settings, Users } from 'lucide-react'
+import { CreditCard, LogOut, Radio, Settings, Users } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import {
   DropdownMenu,
@@ -16,7 +16,7 @@ type Props = {
   onLogout: () => void
 }
 
-// Settings button in the Inbox header: my email, Team, Channels, Log out.
+// Settings button in the Inbox header: my email, Team, Channels, Plan, Log out.
 export default function SettingsMenu({ email, onLogout }: Props) {
   const navigate = useNavigate()
 
@@ -33,6 +33,9 @@ export default function SettingsMenu({ email, onLogout }: Props) {
           </DropdownMenuItem>
           <DropdownMenuItem onClick={() => navigate('/channels')} className="gap-2 py-2">
             <Radio /> Channels
+          </DropdownMenuItem>
+          <DropdownMenuItem onClick={() => navigate('/plans')} className="gap-2 py-2">
+            <CreditCard /> Plan
           </DropdownMenuItem>
         </DropdownMenuGroup>
         <DropdownMenuSeparator />

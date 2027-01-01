@@ -70,21 +70,42 @@ Planned:
                         checks, report); scripts/open-gaps.sh lists open gaps
 src/
   main.tsx              AuthProvider + routes: / (public home page), /login,
-                        /inbox, /team, /channels, /channels/facebook,
-                        /set-password, /create-shop (protected), * → /inbox
+                        /register, /forgot-password; logged in: /plans, /checkout, /set-password;
+                        logged in + a plan (RequirePlan): /inbox, /team, /channels,
+                        /channels/facebook, /create-shop; * → /inbox
   index.css             Tailwind + shadcn theme: brand colors, title font,
                         .brand-bar (navy top bar)
   vite-env.d.ts         types for VITE_SUPABASE_* and VITE_WORKER_URL env values
   pages/
-    HomePage.tsx        public front page (static): hero with "Get Started" (no
-                        action yet), Plus and Pro plans (PLANS list; prices not
-                        set, "Choose" buttons do nothing yet), Log in / Open inbox;
+    HomePage.tsx        public front page: hero with "Get Started" (→ /register, or
+                        /inbox if logged in), Plus and Pro plans (→ /register or
+                        /checkout with ?plan=), Log in, or logged in: Open inbox
+                        ("Continue setup" without a shop + plan) + AccountMenu;
                         sections come from HomeSections
-    LoginPage.tsx       real login with Supabase (signInWithPassword), shows errors
-                        (left: short message on navy; right: the form; phone: stacked)
+    LoginPage.tsx       real login with Supabase (signInWithPassword), shows errors;
+                        then always → home page (user's choice); password only,
+                        except an account that never typed its email code: sends
+                        a new code and shows EmailCodeForm. "Remember me"
+                        (ticked by default), see remember-me.ts
+    RegisterPage.tsx    new account: name + phone (optional; both saved in the
+                        user's metadata), email, password; then the 6-digit
+                        email code (EmailCodeForm); "already has an account"
+                        → log in. Then → home page (user's
+                        choice), not /plans. After the code it saves the
+                        password again: Supabase keeps the first password typed
+                        for an unconfirmed email, maybe a stranger's
+    ForgotPasswordPage.tsx  email → 6-digit code → new password → home page; the
+                        code logs the person in, so with a session it shows
+                        only the new password step
+    PlansPage.tsx       choose Plus / Pro; people without a plan land here; shows
+                        my plan, my invites, shops I can open, and "ask the
+                        owner" when a shop I work in has no plan
+    CheckoutPage.tsx    DEMO payment (Bakong KHQR / ABA PayWay, fake QR): the
+                        button switches the plan on; already paid → /inbox
     CreateShopPage.tsx  "Create your shop" form (calls createShop); shows my
                         pending invites above it; the new/joined shop opens in
-                        /inbox; "Back to inbox" if you already have a shop
+                        /inbox; "Back to inbox" if you already have a shop, else
+                        "Back" (home page)
     TeamPage.tsx        members (with emails + roles), pending invites; owners/
                         admins invite by email (admin/staff), cancel, remove,
                         change roles admin ↔ staff (not your own; admins
@@ -107,6 +128,20 @@ src/
   components/
     AuthProvider.tsx    tracks the Supabase session (getSession + onAuthStateChange)
     ProtectedRoute.tsx  sends logged-out users to /login
+    RequirePlan.tsx     opens a page only with a plan, else → /plans (`own` = needs
+                        my own plan, for /create-shop)
+    AuthLayout.tsx      two-sided look of login and register
+    EmailCodeForm.tsx   "Check your email": type the 6-digit code (register,
+                        login, forgot password);
+                        "Send a new code" after 60 seconds
+    NewPasswordForm.tsx  password typed twice (invite link, forgot password);
+                        logs out the person's other devices
+    LogoBackdrop.tsx    big ១ from the logo behind login, register, create shop
+    PlanCards.tsx       Plus and Pro cards (home page, /plans)
+    AccountMenu.tsx     which account am I in: email + shop ("No shop yet"), Log
+                        out; on Home, Plans, Checkout, Create shop (the Inbox
+                        has SettingsMenu instead)
+    PlanHeader.tsx, DemoQr.tsx  top bar of the plan pages; QR drawing (no data)
     ConversationList.tsx  left list: channel logo, name, last message, unread;
                         minimized = only pictures + logo + unread, name on hover
     ChannelFilter.tsx   All / Telegram / Facebook / Instagram above the chat list;
@@ -127,10 +162,16 @@ src/
     ShopSwitcher.tsx    shop picker in the Inbox header (DropdownMenu: my shops
                         with role, check on the current one, "Create a new shop")
     SettingsMenu.tsx    gear button in the Inbox header: my email, Team, Channels,
-                        Log out (red)
+                        Plan, Log out (red)
     ChatSearch.tsx      search box in the Inbox header (phones: its own row)
     HomeSections.tsx    home page sections (static text lists): channels, 3 steps,
                         features, team roles, questions and answers
+    StepScenes.tsx/.css our own animated SVG pictures for the 3 steps (shop front,
+                        channels → MuyChat, chat on a phone); 8-second loop
+    Reveal.tsx          slides its content up when scrolled into view (home page);
+                        off for people who turned off animations
+    GetStartedButton.tsx  the one special button (chat bubble, moving gradient);
+                        only for "Get Started"
     InboxPreview.tsx    still picture of the inbox (example chats) on the home page
     CustomerAvatar.tsx  the customer's profile photo, or the first letter of the name
     MessageMenu.tsx     "⋮" on messages the shop sent: Edit, Remove for everyone
@@ -142,13 +183,18 @@ src/
     TypingText.tsx      types a text once with a blinking cursor (login title)
     ConfirmDialog.tsx   our "Are you sure?" pop-up (shadcn AlertDialog): title,
                         description, confirm label, destructive = red button
-    ui/                 shadcn components: button, input, label, card, select,
+    ui/                 shadcn components: button, input, label, card, select, checkbox,
                         dropdown-menu, alert-dialog, dialog, tooltip
   lib/
     supabase.ts         Supabase client
+    remember-me.ts      "Remember me" not ticked = log out when the browser
+                        closes (a cookie the browser drops on closing; checked
+                        in supabase.ts before the saved login is read)
     auth-context.ts     AuthContext + useAuth() hook
-    shop.ts             getMyShops(userId) (my shops + my role in each),
+    shop.ts             getMyShops(userId) (my shops + my role and plan in each),
                         createShop(name)
+    plan.ts             PLANS (names, prices, features), getMyPlan, payDemo,
+                        findPlan
     current-shop.ts     useCurrentShop(): my shops + the shop I'm working in
                         (saved per user in localStorage, falls back to the
                         first shop), switchShop, reload; saveCurrentShopId.
@@ -186,7 +232,10 @@ supabase/
   config.jsonc          local Supabase config (auth site_url = http://localhost:5173,
                         additional_redirect_urls allow http://localhost:5173/**
                         so email links can open any page; restart Supabase
-                        after changing it)
+                        after changing it). Email confirmation is on
+  templates/            emails with a 6-digit code ({{ .Token }}):
+                        confirmation.html (register), recovery.html (forgot
+                        password)
   migrations/           SQL migrations (database tables, RLS, functions)
   seed.sql              local test data, loaded by `supabase db reset`
 .env.local              VITE_SUPABASE_URL, VITE_SUPABASE_PUBLISHABLE_KEY,
@@ -292,9 +341,9 @@ Mailpit (test emails) http://127.0.0.1:54324. Get keys with `supabase status`.
 Test users are created in Studio → Authentication → Users (tick Auto Confirm,
 password 6+ characters). `supabase db reset` erases all users and data, then
 loads `supabase/seed.sql`, which creates (password `password123`):
-- `owner@muychat.test`: owner of "Demo Shop" with 6 demo chats
+- `owner@muychat.test`: owner of "Demo Shop" with 6 demo chats, Pro plan
 - `other@muychat.test`: owner of "Other Shop" with 1 chat (to test that shops
-  can't see each other's chats)
+  can't see each other's chats); no plan, so it lands on /plans
 
 ## Database
 
@@ -416,6 +465,14 @@ the Worker only):
 - Shop messages get `created_at` = just before sending (echoes: Facebook's
   time), so they compare correctly with `customer_seen_at`.
 
+Migration `20261227051537_demo_plans.sql` (**demo**, no real payment):
+- `subscriptions` (user_id, plan `plus | pro`, is_demo). A plan belongs to a
+  **person** and covers the shops they **own**; staff and admins don't pay.
+  People can only read their own row.
+- `activate_demo_plan(plan)`: switches on or changes my plan for free.
+- `get_my_shop_plans()`: the plan of each shop I'm in (= its owner's plan).
+- Only the app checks plans (RequirePlan), not RLS yet.
+
 Invite emails locally: open Mailpit http://127.0.0.1:54324. The link logs the
 person in and opens /set-password. Re-inviting someone who never set a password
 sends a new email.
@@ -440,6 +497,15 @@ When one is fixed, delete its line and mention the fix in Progress.
 - [ ] `[later]` Facebook replies are only allowed within 24 hours of the
   customer's last message (MuyChat shows Facebook's refusal). Longer needs the
   HUMAN_AGENT tag (7 days), which needs Meta app review.
+- [ ] `[go-live]` Plans are a demo: anyone can switch one on for free. Replace
+  `activate_demo_plan` with a real payment (KHQR / ABA PayWay, saved by the
+  Worker), delete `is_demo` rows, set prices, and check plans in RLS and the
+  Worker too (now only the app blocks the pages).
+- [ ] `[go-live]` Plan limits are not enforced: Plus can still make more than one
+  shop and invite staff.
+- [ ] `[go-live]` Turn on email confirmation in the hosted Supabase, with the
+  6-digit code emails from `supabase/templates/` (register, forgot password). Invites are
+  matched by email, so nobody may register with someone else's address.
 - [ ] `[go-live]` Create the R2 bucket online: `wrangler r2 bucket create
   muychat-files` (in `worker/`) before the first deploy.
 - [ ] `[go-live]` Supabase's built-in email sender has a low hourly limit on the
@@ -458,9 +524,14 @@ When one is fixed, delete its line and mention the fix in Progress.
   Tailwind's `slate-*` / `blue-*`. Page top bars use `brand-bar`.
 - **Flat look:** square corners everywhere (`--radius: 0px`). Don't use
   `rounded-full` or other fixed `rounded-*` values, also not for avatars or tags.
+- **Pictures:** our own drawings in brand colors, not stock photos (the user
+  didn't like them). If an image must come from the internet, download it into
+  the project; never link to an image URL.
 - Title font (tall and narrow, `font-heading font-bold`): titles, button text,
   customer names and channel names. Descriptions, labels, gray text and messages
   stay in the normal font (Geist).
+- **Only "Get Started" is special** (gradient chat bubble, `GetStartedButton`).
+  It is the main button of the website; don't use gradients on other buttons.
 - shadcn Button uses Base UI: to render it as a link use
   `<Button nativeButton={false} render={<Link to="..." />}>`.
 - Add shadcn components with `pnpm dlx shadcn@latest add <name>`.
@@ -577,11 +648,21 @@ Done:
 23. Inbox header: chat search, settings menu (Team, Channels, Log out)
 24. Chat list: channel filters (with a "…" menu when narrow) and minimize
 25. Customer profile photos, Messenger icon, edit/remove sent messages, seen ticks
-26. Public home page at `/`: hero with Get Started, Plus and Pro plans (static;
-    the user decides later what Get Started does, the prices and plan limits.
-    An Ultra plan may come later). Sections: channels, how it works, features,
-    team, questions. Add later: a second Get Started (when it works), contact
+26. Public home page at `/`: hero with Get Started, Plus and Pro plans (prices
+    not decided yet; an Ultra plan may come later). Sections: channels, how it works, features,
+    team, questions; animated pictures on the 3 steps, icons on the features, sections
+    slide up on scroll. Add later: a second Get Started, contact
     (before going live)
+27. Get Started flow (demo payment): register or log in → choose Plus / Pro →
+    demo KHQR / ABA payment → create shop → inbox. No plan = no chats, team or
+    channels; invited staff are covered by the shop owner's plan
+28. Register asks for a 6-digit code from the email (locally in Mailpit); login
+    stays password only. After registering → home page, choose a plan there.
+    Fixed `seed.sql`, which stopped `supabase db reset`
+29. Forgot password: link on the login page, 6-digit code by email, new password
+30. Account menu (my email, shop, Log out) on Home, Plans, Checkout and Create
+    shop; fixed the home page's hero being cut off on phones
+31. Login and forgot password end on the home page; "Remember me" on login
 
 Next step: Instagram channel (Instagram professional account linked to the
 Page; Instagram messaging webhooks in the same Worker). Not going live yet (user's choice, 2026-12-20).

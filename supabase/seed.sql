@@ -52,6 +52,11 @@ insert into public.shop_members (shop_id, user_id, role)
 values
   ('a0000000-0000-0000-0000-000000000001', '11111111-1111-1111-1111-111111111111', 'owner'),
   ('a0000000-0000-0000-0000-000000000002', '22222222-2222-2222-2222-222222222222', 'owner')
+on conflict (shop_id, user_id) do nothing;
+
+-- Demo Shop's owner has a plan. Other Shop's owner has none (to test the plan pages).
+insert into public.subscriptions (user_id, plan)
+values ('11111111-1111-1111-1111-111111111111', 'pro')
 on conflict do nothing;
 
 -- ---------------------------------------------------------------------

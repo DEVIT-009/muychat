@@ -56,7 +56,7 @@ export default function InboxPage() {
     conversationsRef.current = conversations
   }, [selectedId, conversations])
 
-  const shopId = shop?.id
+  const shopId = shop?.plan ? shop.id : undefined
 
   // Live chat list. Each time the connection starts (or comes back after the
   // phone sleeps), load the full list so nothing is missed.
@@ -153,6 +153,10 @@ export default function InboxPage() {
   // No shop yet → create one first.
   if (!shop) {
     return <Navigate to="/create-shop" replace />
+  }
+  // Switched to a shop whose owner has no plan.
+  if (!shop.plan) {
+    return <Navigate to="/plans" replace />
   }
 
   const selected = conversations?.find((c) => c.id === selectedId) ?? null

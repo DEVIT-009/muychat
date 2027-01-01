@@ -1,5 +1,8 @@
+import { Bell, CheckCheck, Image, MessagesSquare, Pencil, Search } from 'lucide-react'
 import type { ReactNode } from 'react'
 import ChannelBadge from '@/components/ChannelBadge'
+import Reveal from '@/components/Reveal'
+import { AnswerScene, ConnectScene, ShopScene } from '@/components/StepScenes'
 import type { Channel } from '@/lib/inbox'
 import { cn } from '@/lib/utils'
 
@@ -12,26 +15,33 @@ const CHANNELS: { channel: Channel; name: string; text: string }[] = [
 ]
 
 const STEPS = [
-  { number: '១', title: 'Create your shop', text: 'Give it a name. That is all you need to start.' },
+  {
+    number: '១',
+    Scene: ShopScene,
+    title: 'Create your shop',
+    text: 'Make an account, choose a plan and give your shop a name.',
+  },
   {
     number: '២',
+    Scene: ConnectScene,
     title: 'Connect your channels',
     text: 'Log in with Facebook and pick your Page, or paste the token of your Telegram bot.',
   },
   {
     number: '៣',
+    Scene: AnswerScene,
     title: 'Answer your customers',
     text: 'New messages appear in your inbox. Your replies arrive in the app your customer uses.',
   },
 ]
 
 const FEATURES = [
-  { title: 'Live chats', text: 'New messages show up right away. No need to reload the page.' },
-  { title: 'Photos, voice and files', text: 'See what customers send, and send photos and files up to 20 MB back.' },
-  { title: 'Find a customer fast', text: 'Search by name, or show only Telegram or only Facebook chats.' },
-  { title: 'Know who is waiting', text: 'Each chat shows how many messages you have not read yet.' },
-  { title: 'Sent and seen', text: 'Check marks show when a Facebook customer has seen your message.' },
-  { title: 'Fix a mistake', text: 'Edit a message you sent on Telegram, or remove it within 48 hours.' },
+  { icon: MessagesSquare, title: 'Live chats', text: 'New messages show up right away. No need to reload the page.' },
+  { icon: Image, title: 'Photos, voice and files', text: 'See what customers send, and send photos and files up to 20 MB back.' },
+  { icon: Search, title: 'Find a customer fast', text: 'Search by name, or show only Telegram or only Facebook chats.' },
+  { icon: Bell, title: 'Know who is waiting', text: 'Each chat shows how many messages you have not read yet.' },
+  { icon: CheckCheck, title: 'Sent and seen', text: 'Check marks show when a Facebook customer has seen your message.' },
+  { icon: Pencil, title: 'Fix a mistake', text: 'Edit a message you sent on Telegram, or remove it within 48 hours.' },
 ]
 
 const ROLES = [
@@ -69,14 +79,14 @@ export function ChannelsSection() {
   return (
     <HomeSection title="Works with the apps your customers use">
       <ul className="mt-10 grid gap-8 md:grid-cols-3">
-        {CHANNELS.map((c) => (
-          <li key={c.channel} className="flex items-start gap-4">
+        {CHANNELS.map((c, i) => (
+          <Reveal as="li" key={c.channel} delay={i * 120} className="flex items-start gap-4">
             <ChannelBadge channel={c.channel} className="size-10" />
             <div>
               <ItemTitle>{c.name}</ItemTitle>
               <p className="mt-1 text-muted-foreground">{c.text}</p>
             </div>
-          </li>
+          </Reveal>
         ))}
       </ul>
     </HomeSection>
@@ -87,15 +97,29 @@ export function StepsSection() {
   return (
     <HomeSection title="Start in three steps" className="bg-card">
       <ol className="mt-10 grid gap-10 md:grid-cols-3 md:gap-8">
-        {STEPS.map((step) => (
-          <li key={step.number}>
-            {/* Khmer numbers 1, 2, 3 (១ = muy, like in the logo). */}
-            <span aria-hidden="true" className="block text-7xl leading-[1.3] text-secondary">
-              {step.number}
-            </span>
-            <ItemTitle>{step.title}</ItemTitle>
-            <p className="mt-2 max-w-sm text-muted-foreground">{step.text}</p>
-          </li>
+        {STEPS.map((step, i) => (
+          // Small tablets: picture next to the text, so it doesn't get huge.
+          <Reveal
+            as="li"
+            key={step.number}
+            delay={i * 120}
+            className="grid content-start gap-5 sm:max-md:grid-cols-2 sm:max-md:items-center sm:max-md:gap-8"
+          >
+            <div className="relative">
+              <step.Scene />
+              {/* Khmer numbers 1, 2, 3 (១ = muy, like in the logo). */}
+              <span
+                aria-hidden="true"
+                className="absolute -bottom-px -left-px flex size-16 items-center justify-center bg-card text-4xl"
+              >
+                {step.number}
+              </span>
+            </div>
+            <div>
+              <ItemTitle>{step.title}</ItemTitle>
+              <p className="mt-2 max-w-sm text-muted-foreground">{step.text}</p>
+            </div>
+          </Reveal>
         ))}
       </ol>
     </HomeSection>
@@ -106,11 +130,16 @@ export function FeaturesSection() {
   return (
     <HomeSection title="Made for answering customers" split>
       <ul className="grid gap-x-10 gap-y-9 sm:grid-cols-2">
-        {FEATURES.map((feature) => (
-          <li key={feature.title}>
-            <ItemTitle>{feature.title}</ItemTitle>
-            <p className="mt-1 text-muted-foreground">{feature.text}</p>
-          </li>
+        {FEATURES.map((feature, i) => (
+          <Reveal as="li" key={feature.title} delay={(i % 2) * 120} className="flex items-start gap-4">
+            <span className="flex size-11 shrink-0 items-center justify-center bg-secondary">
+              <feature.icon className="size-5" aria-hidden="true" />
+            </span>
+            <div>
+              <ItemTitle>{feature.title}</ItemTitle>
+              <p className="mt-1 text-muted-foreground">{feature.text}</p>
+            </div>
+          </Reveal>
         ))}
       </ul>
     </HomeSection>
@@ -127,10 +156,10 @@ export function TeamSection() {
     >
       <dl className="divide-y border-y">
         {ROLES.map((role) => (
-          <div key={role.name} className="grid gap-1 py-5 sm:grid-cols-[9rem_1fr] sm:items-baseline">
+          <Reveal key={role.name} className="grid gap-1 py-5 sm:grid-cols-[9rem_1fr] sm:items-baseline">
             <dt className="font-heading text-3xl leading-none font-bold">{role.name}</dt>
             <dd className="text-muted-foreground">{role.text}</dd>
-          </div>
+          </Reveal>
         ))}
       </dl>
     </HomeSection>
@@ -142,10 +171,10 @@ export function QuestionsSection() {
     <HomeSection title="Questions sellers ask" className="bg-card" split>
       <dl className="flex flex-col gap-8">
         {QUESTIONS.map((q) => (
-          <div key={q.question}>
+          <Reveal key={q.question}>
             <dt className="font-heading text-2xl leading-tight font-bold">{q.question}</dt>
             <dd className="mt-1 max-w-xl text-muted-foreground">{q.answer}</dd>
-          </div>
+          </Reveal>
         ))}
       </dl>
     </HomeSection>
@@ -169,10 +198,10 @@ function HomeSection({ title, text, className, split, children }: SectionProps) 
           split && 'grid gap-10 lg:grid-cols-[1fr_1.4fr] lg:gap-16',
         )}
       >
-        <div>
+        <Reveal>
           <h2 className="font-heading text-5xl leading-none font-bold text-balance md:text-6xl">{title}</h2>
           {text && <p className="mt-4 max-w-md text-muted-foreground">{text}</p>}
-        </div>
+        </Reveal>
         {children}
       </div>
     </section>

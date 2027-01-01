@@ -1,0 +1,228 @@
+/* Moving parts of the three step pictures (StepScenes.tsx). Without animations
+   (or before they start) every picture shows its finished state. */
+@media (prefers-reduced-motion: no-preference) {
+  .scene-pop,
+  .scene-tick {
+    transform-box: fill-box;
+    transform-origin: center;
+    animation: 8s infinite both;
+  }
+
+  /* 1. Create your shop */
+  .scene-type {
+    animation: scene-type 8s infinite both;
+  }
+  .scene-cursor {
+    animation: scene-blink 0.8s step-end infinite;
+  }
+  .scene-sway {
+    transform-box: fill-box;
+    transform-origin: top center;
+    animation: scene-sway 4s ease-in-out infinite;
+  }
+  .scene-open {
+    animation-name: scene-pop-40;
+  }
+
+  /* 2. Connect your channels */
+  .scene-flow {
+    animation: scene-flow 1.1s linear infinite;
+  }
+  .scene-first {
+    animation-name: scene-pop-12;
+  }
+  .scene-second {
+    animation-name: scene-pop-40;
+  }
+  .scene-logo {
+    transform-box: fill-box;
+    transform-origin: center;
+    animation: scene-bump 8s infinite both;
+  }
+
+  /* 3. Answer your customers */
+  .scene-photo {
+    animation-name: scene-pop-12;
+  }
+  .scene-question {
+    animation-name: scene-pop-25;
+  }
+  .scene-dots {
+    animation: scene-dots 8s infinite both;
+  }
+  .scene-dot {
+    animation: scene-dot 0.9s ease-in-out infinite;
+  }
+  .scene-reply {
+    animation-name: scene-pop-55;
+  }
+  .scene-tick {
+    animation-name: scene-pop-70;
+  }
+}
+
+/* The typing dots only show while the animation runs. */
+.scene-dots {
+  opacity: 0;
+}
+
+/* Uncovers the shop name from left to right. */
+@keyframes scene-type {
+  0%,
+  6% {
+    transform: translateX(0);
+    animation-timing-function: steps(9);
+  }
+  32%,
+  94% {
+    transform: translateX(190px);
+    animation-timing-function: ease-in;
+  }
+  100% {
+    transform: translateX(0);
+  }
+}
+@keyframes scene-blink {
+  50% {
+    opacity: 0;
+  }
+}
+@keyframes scene-sway {
+  0%,
+  100% {
+    transform: rotate(-3deg);
+  }
+  50% {
+    transform: rotate(3deg);
+  }
+}
+@keyframes scene-flow {
+  to {
+    stroke-dashoffset: -32;
+  }
+}
+@keyframes scene-bump {
+  0%,
+  12%,
+  20%,
+  40%,
+  48%,
+  100% {
+    transform: scale(1);
+  }
+  15%,
+  43% {
+    transform: scale(1.08);
+  }
+}
+@keyframes scene-dots {
+  0%,
+  38% {
+    opacity: 0;
+  }
+  40%,
+  53% {
+    opacity: 1;
+  }
+  55%,
+  100% {
+    opacity: 0;
+  }
+}
+@keyframes scene-dot {
+  0%,
+  60%,
+  100% {
+    transform: translateY(0);
+  }
+  30% {
+    transform: translateY(-5px);
+  }
+}
+
+/* Pop in at a moment of the 8 seconds, stay, then fade out for the next round. */
+@keyframes scene-pop-12 {
+  0%,
+  12% {
+    opacity: 0;
+    transform: scale(0.6);
+    animation-timing-function: cubic-bezier(0.34, 1.56, 0.64, 1);
+  }
+  16%,
+  96% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1);
+  }
+}
+@keyframes scene-pop-25 {
+  0%,
+  25% {
+    opacity: 0;
+    transform: scale(0.6);
+    animation-timing-function: cubic-bezier(0.34, 1.56, 0.64, 1);
+  }
+  29%,
+  96% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1);
+  }
+}
+@keyframes scene-pop-40 {
+  0%,
+  40% {
+    opacity: 0;
+    transform: scale(0.6);
+    animation-timing-function: cubic-bezier(0.34, 1.56, 0.64, 1);
+  }
+  44%,
+  96% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1);
+  }
+}
+@keyframes scene-pop-55 {
+  0%,
+  55% {
+    opacity: 0;
+    transform: scale(0.6);
+    animation-timing-function: cubic-bezier(0.34, 1.56, 0.64, 1);
+  }
+  59%,
+  96% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1);
+  }
+}
+@keyframes scene-pop-70 {
+  0%,
+  70% {
+    opacity: 0;
+    transform: scale(0.6);
+    animation-timing-function: cubic-bezier(0.34, 1.56, 0.64, 1);
+  }
+  74%,
+  96% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1);
+  }
+}

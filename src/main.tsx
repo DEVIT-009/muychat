@@ -4,23 +4,48 @@ import { createBrowserRouter, Navigate, RouterProvider } from 'react-router'
 import './index.css'
 import AuthProvider from '@/components/AuthProvider'
 import ProtectedRoute from '@/components/ProtectedRoute'
+import RequirePlan from '@/components/RequirePlan'
 import ChannelsPage from '@/pages/ChannelsPage'
+import CheckoutPage from '@/pages/CheckoutPage'
 import CreateShopPage from '@/pages/CreateShopPage'
 import FacebookConnectPage from '@/pages/FacebookConnectPage'
+import ForgotPasswordPage from '@/pages/ForgotPasswordPage'
 import HomePage from '@/pages/HomePage'
 import InboxPage from '@/pages/InboxPage'
 import LoginPage from '@/pages/LoginPage'
+import PlansPage from '@/pages/PlansPage'
+import RegisterPage from '@/pages/RegisterPage'
 import SetPasswordPage from '@/pages/SetPasswordPage'
 import TeamPage from '@/pages/TeamPage'
 
 const router = createBrowserRouter([
   { path: '/', element: <HomePage /> },
   { path: '/login', element: <LoginPage /> },
+  { path: '/register', element: <RegisterPage /> },
+  { path: '/forgot-password', element: <ForgotPasswordPage /> },
+  {
+    path: '/plans',
+    element: (
+      <ProtectedRoute>
+        <PlansPage />
+      </ProtectedRoute>
+    ),
+  },
+  {
+    path: '/checkout',
+    element: (
+      <ProtectedRoute>
+        <CheckoutPage />
+      </ProtectedRoute>
+    ),
+  },
   {
     path: '/inbox',
     element: (
       <ProtectedRoute>
-        <InboxPage />
+        <RequirePlan>
+          <InboxPage />
+        </RequirePlan>
       </ProtectedRoute>
     ),
   },
@@ -28,7 +53,9 @@ const router = createBrowserRouter([
     path: '/channels',
     element: (
       <ProtectedRoute>
-        <ChannelsPage />
+        <RequirePlan>
+          <ChannelsPage />
+        </RequirePlan>
       </ProtectedRoute>
     ),
   },
@@ -36,7 +63,9 @@ const router = createBrowserRouter([
     path: '/channels/facebook',
     element: (
       <ProtectedRoute>
-        <FacebookConnectPage />
+        <RequirePlan>
+          <FacebookConnectPage />
+        </RequirePlan>
       </ProtectedRoute>
     ),
   },
@@ -44,7 +73,9 @@ const router = createBrowserRouter([
     path: '/team',
     element: (
       <ProtectedRoute>
-        <TeamPage />
+        <RequirePlan>
+          <TeamPage />
+        </RequirePlan>
       </ProtectedRoute>
     ),
   },
@@ -60,7 +91,10 @@ const router = createBrowserRouter([
     path: '/create-shop',
     element: (
       <ProtectedRoute>
-        <CreateShopPage />
+        {/* The key makes the next page check the plan and shops again. */}
+        <RequirePlan key="own" own>
+          <CreateShopPage />
+        </RequirePlan>
       </ProtectedRoute>
     ),
   },
