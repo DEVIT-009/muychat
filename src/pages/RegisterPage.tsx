@@ -160,6 +160,18 @@ export default function RegisterPage() {
             <Button type="submit" className="w-full" disabled={submitting}>
               {submitting ? 'Creating…' : 'Create account'}
             </Button>
+            {/* New tab, so the typed form is not lost. */}
+            <p className="text-xs text-muted-foreground">
+              By creating an account, you agree to the{' '}
+              <Link to="/terms" target="_blank" className="underline underline-offset-4">
+                Terms
+              </Link>{' '}
+              and{' '}
+              <Link to="/privacy" target="_blank" className="underline underline-offset-4">
+                Privacy Policy
+              </Link>
+              .
+            </p>
           </form>
           <p className="mt-6 text-sm text-muted-foreground">Already have an account? {loginLink}</p>
         </>

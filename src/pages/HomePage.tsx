@@ -12,6 +12,7 @@ import InboxPreview from '@/components/InboxPreview'
 import Logo from '@/components/Logo'
 import PlanCards from '@/components/PlanCards'
 import Reveal from '@/components/Reveal'
+import SiteFooter from '@/components/SiteFooter'
 import { Button } from '@/components/ui/button'
 import { useAuth } from '@/lib/auth-context'
 import { useCurrentShop } from '@/lib/current-shop'
@@ -93,12 +94,7 @@ export default function HomePage() {
         <QuestionsSection />
       </main>
 
-      <footer className="border-t">
-        <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-4 px-5 py-6 text-sm text-muted-foreground md:px-8">
-          <Logo className="h-8" />
-          <p>For online sellers in Cambodia</p>
-        </div>
-      </footer>
+      <SiteFooter />
     </div>
   )
 }

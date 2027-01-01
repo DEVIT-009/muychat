@@ -3,7 +3,7 @@ import AccountMenu from '@/components/AccountMenu'
 import Logo from '@/components/Logo'
 import { useCurrentShop } from '@/lib/current-shop'
 
-// Top bar of the plan and payment pages: logo (home page) and my account.
+// Top bar of the plan, payment, privacy, terms and contact pages: logo (home page) and my account.
 export default function PlanHeader() {
   const { shop } = useCurrentShop()
 

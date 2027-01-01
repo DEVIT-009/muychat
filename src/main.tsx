@@ -1,12 +1,13 @@
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
-import { createBrowserRouter, Navigate, RouterProvider } from 'react-router'
+import { createBrowserRouter, Navigate, Outlet, RouterProvider, ScrollRestoration } from 'react-router'
 import './index.css'
 import AuthProvider from '@/components/AuthProvider'
 import ProtectedRoute from '@/components/ProtectedRoute'
 import RequirePlan from '@/components/RequirePlan'
 import ChannelsPage from '@/pages/ChannelsPage'
 import CheckoutPage from '@/pages/CheckoutPage'
+import ContactPage from '@/pages/ContactPage'
 import CreateShopPage from '@/pages/CreateShopPage'
 import FacebookConnectPage from '@/pages/FacebookConnectPage'
 import ForgotPasswordPage from '@/pages/ForgotPasswordPage'
@@ -14,11 +15,13 @@ import HomePage from '@/pages/HomePage'
 import InboxPage from '@/pages/InboxPage'
 import LoginPage from '@/pages/LoginPage'
 import PlansPage from '@/pages/PlansPage'
+import PrivacyPage from '@/pages/PrivacyPage'
 import RegisterPage from '@/pages/RegisterPage'
 import SetPasswordPage from '@/pages/SetPasswordPage'
 import TeamPage from '@/pages/TeamPage'
+import TermsPage from '@/pages/TermsPage'
 
-const router = createBrowserRouter([
+const pages = [
   { path: '/', element: <HomePage /> },
   { path: '/login', element: <LoginPage /> },
   { path: '/register', element: <RegisterPage /> },
@@ -98,7 +101,23 @@ const router = createBrowserRouter([
       </ProtectedRoute>
     ),
   },
+  { path: '/privacy', element: <PrivacyPage /> },
+  { path: '/terms', element: <TermsPage /> },
+  { path: '/contact', element: <ContactPage /> },
   { path: '*', element: <Navigate to="/inbox" replace /> },
+]
+
+const router = createBrowserRouter([
+  {
+    // A new page opens at the top (or at its #part); "back" returns to where you were.
+    element: (
+      <>
+        <Outlet />
+        <ScrollRestoration />
+      </>
+    ),
+    children: pages,
+  },
 ])
 
 createRoot(document.getElementById('root')!).render(
