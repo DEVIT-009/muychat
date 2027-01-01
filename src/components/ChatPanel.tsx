@@ -181,7 +181,13 @@ export default function ChatPanel({ conversation, myUserId, canChangeAll, onBack
                     m.from === 'shop' ? 'bg-bubble text-white' : 'bg-card text-foreground ring-1 ring-border',
                   )}
                 >
-                  {m.kind !== 'text' && <MessageAttachment message={m} mine={m.from === 'shop'} />}
+                  {m.kind !== 'text' && (
+                    <MessageAttachment
+                      message={m}
+                      mine={m.from === 'shop'}
+                      channelLabel={CHANNEL_INFO[conversation.channel].label}
+                    />
+                  )}
                   {/* A sticker's text is its emoji: not shown. */}
                   {m.text && m.kind !== 'sticker' && (
                     <p className={cn('whitespace-pre-wrap break-words', m.kind !== 'text' && 'mt-1')}>{m.text}</p>

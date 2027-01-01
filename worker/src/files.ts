@@ -3,7 +3,7 @@
 // The files live in R2 (env.FILES). The database only keeps a note about each
 // file on its message row (kind, file_key, file_name, file_mime, file_size).
 
-import type { Api } from 'grammy'
+import { GrammyError, type Api } from 'grammy'
 import type { Message } from 'grammy/types'
 
 // A Telegram bot can only download files up to 20 MB. We use the same limit
@@ -79,34 +79,57 @@ export function telegramFile(message: Message): TelegramFile | null {
   return null
 }
 
-// Downloads a Telegram file and saves it in R2 under `key`.
-// Returns the size in bytes, or null if it is too big or the download failed
-// (the message is then saved without the file, so the chat is never blocked).
+// What happened when copying a file to R2. "failed" = worth trying again
+// later (network error); "too_big" = never possible.
+export type CopyResult =
+  | { status: 'saved'; size: number; mime: string }
+  | { status: 'too_big'; size: number | null }
+  | { status: 'failed' }
+
+// Most download errors are short: try a second time right away. Only once,
+// because Telegram and Meta are waiting for our answer.
+async function withSecondTry(copy: () => Promise<CopyResult>): Promise<CopyResult> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await copy()
+    } catch (err) {
+      console.error(`Could not copy a file to R2 (try ${attempt})`, err)
+      if (attempt === 2) return { status: 'failed' }
+      await new Promise((resolve) => setTimeout(resolve, 500))
+    }
+  }
+}
+
+// Downloads a Telegram file and saves it in R2 under `key`. Never throws: the
+// message is saved without the file if this fails, so the chat is never blocked.
 export async function copyTelegramFileToR2(
   api: Api,
   bucket: R2Bucket,
-  file: TelegramFile,
+  file: Pick<TelegramFile, 'fileId' | 'mime' | 'size'>,
   key: string,
-): Promise<number | null> {
-  if (file.size !== null && file.size > MAX_FILE_SIZE) return null
-  try {
+): Promise<CopyResult> {
+  if (file.size !== null && file.size > MAX_FILE_SIZE) return { status: 'too_big', size: file.size }
+  return withSecondTry(async () => {
     // Already saved (Telegram sent the same message again, or the same file twice).
     const existing = await bucket.head(key)
-    if (existing) return existing.size
+    if (existing) return { status: 'saved', size: existing.size, mime: file.mime }
 
-    const info = await api.getFile(file.fileId)
-    if (!info.file_path) return null
+    let info
+    try {
+      info = await api.getFile(file.fileId)
+    } catch (err) {
+      if (err instanceof GrammyError && err.description.includes('file is too big')) return { status: 'too_big', size: null }
+      throw err
+    }
+    if (!info.file_path) throw new Error('Telegram gave no file path')
     const res = await fetch(`https://api.telegram.org/file/bot${api.token}/${info.file_path}`)
     if (!res.ok) throw new Error(`download answered ${res.status}`)
     const bytes = await res.arrayBuffer()
-    if (bytes.byteLength > MAX_FILE_SIZE) return null
+    if (bytes.byteLength > MAX_FILE_SIZE) return { status: 'too_big', size: bytes.byteLength }
 
     await bucket.put(key, bytes, { httpMetadata: { contentType: file.mime } })
-    return bytes.byteLength
-  } catch (err) {
-    console.error('Could not copy Telegram file to R2', err)
-    return null
-  }
+    return { status: 'saved', size: bytes.byteLength, mime: file.mime }
+  })
 }
 
 // Which kind of message a file from the app becomes when sent to Telegram.
@@ -127,36 +150,32 @@ export function cleanFileName(name: string): string {
 }
 
 // Downloads a file from a link (e.g. a Facebook attachment) and saves it in
-// R2 under `key`. Returns its size and type, or null if it is over 20 MB or
-// the download failed (the message is then saved without the file).
+// R2 under `key`. Never throws (see copyTelegramFileToR2).
 export async function copyUrlToR2(
   bucket: R2Bucket,
   url: string,
   key: string,
   fallbackMime: string,
-): Promise<{ size: number; mime: string } | null> {
-  try {
+): Promise<CopyResult> {
+  return withSecondTry(async () => {
     // Already saved (Meta sent the same message again).
     const existing = await bucket.head(key)
-    if (existing) return { size: existing.size, mime: existing.httpMetadata?.contentType ?? fallbackMime }
+    if (existing) return { status: 'saved', size: existing.size, mime: existing.httpMetadata?.contentType ?? fallbackMime }
 
-    if (!url.startsWith('https://')) return null
+    if (!url.startsWith('https://')) throw new Error('not an https link')
     const res = await fetch(url)
     if (!res.ok) throw new Error(`download answered ${res.status}`)
     const announced = Number(res.headers.get('content-length') ?? 0)
     if (announced > MAX_FILE_SIZE) {
       await res.body?.cancel()
-      return null
+      return { status: 'too_big', size: announced }
     }
     const bytes = await res.arrayBuffer()
-    if (bytes.byteLength > MAX_FILE_SIZE) return null
+    if (bytes.byteLength > MAX_FILE_SIZE) return { status: 'too_big', size: bytes.byteLength }
 
     const type = res.headers.get('content-type')?.split(';')[0].trim().toLowerCase()
     const mime = type && type !== 'application/octet-stream' ? type : fallbackMime
     await bucket.put(key, bytes, { httpMetadata: { contentType: mime } })
-    return { size: bytes.byteLength, mime }
-  } catch (err) {
-    console.error('Could not copy file to R2', err)
-    return null
-  }
+    return { status: 'saved', size: bytes.byteLength, mime }
+  })
 }

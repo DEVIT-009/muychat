@@ -1,14 +1,26 @@
 import { useState } from 'react'
 import { Download, FileText, ImageOff, Loader2 } from 'lucide-react'
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog'
-import { downloadFile, formatFileSize, useFileUrl } from '@/lib/files'
+import { downloadFile, formatFileSize, MAX_FILE_SIZE, useFileUrl } from '@/lib/files'
 import type { Message } from '@/lib/inbox'
 import { cn } from '@/lib/utils'
 
-type Props = { message: Message; mine: boolean }
+type Props = { message: Message; mine: boolean; channelLabel: string }
+
+// The Worker tries a failed download again for about 16 hours.
+const STILL_TRYING = 17 * 60 * 60 * 1000
+
+// Why the file is not here. It appears by itself when a later try works.
+function missingFileText(message: Message, channelLabel: string): string {
+  if ((message.file?.size ?? 0) > MAX_FILE_SIZE) return `This file is over 20 MB. Open it in ${channelLabel}.`
+  if (Date.now() - Date.parse(message.createdAt) < STILL_TRYING) {
+    return `This file is not here yet. MuyChat will try again. In a hurry? Open it in ${channelLabel}.`
+  }
+  return `This file could not be saved. Open it in ${channelLabel}.`
+}
 
 // The photo / video / voice / file part of a chat bubble.
-export default function MessageAttachment({ message, mine }: Props) {
+export default function MessageAttachment({ message, mine, channelLabel }: Props) {
   const file = message.file
   const visual = message.kind === 'photo' || message.kind === 'sticker' || message.kind === 'video'
   const media = visual || message.kind === 'voice' || message.kind === 'audio'
@@ -24,7 +36,7 @@ export default function MessageAttachment({ message, mine }: Props) {
     return (
       <div className={cn('flex items-center gap-2 text-xs', muted)}>
         <ImageOff className="size-4 shrink-0" />
-        {error ?? 'This file could not be saved (it may be over 20 MB). Open it in Telegram.'}
+        {error ?? missingFileText(message, channelLabel)}
       </div>
     )
   }

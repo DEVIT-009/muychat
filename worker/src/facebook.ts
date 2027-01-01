@@ -10,6 +10,7 @@
 
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { cleanFileName, copyUrlToR2, type MessageKind } from './files'
+import { rememberPendingFile } from './pending-files'
 
 export const GRAPH_URL = 'https://graph.facebook.com/v24.0'
 
@@ -141,15 +142,19 @@ export async function saveFacebookMessage(
     const mid = i === 0 ? message.mid : `${message.mid}:${i}`
     const key = `facebook/${channel.id}/${mid.replace(/[^A-Za-z0-9_-]/g, '_')}`
     const copied = await copyUrlToR2(bucket, url, key, info.mime)
-    await save({
+    const messageId = await save({
       mid,
       text: i === 0 ? message.text ?? null : null,
       kind,
-      fileKey: copied ? key : null,
+      fileKey: copied.status === 'saved' ? key : null,
       fileName: kind === 'file' ? fileNameFromUrl(url) : null,
-      fileMime: copied?.mime ?? info.mime,
-      fileSize: copied?.size ?? null,
+      fileMime: copied.status === 'saved' ? copied.mime : info.mime,
+      fileSize: copied.status === 'failed' ? null : copied.size,
     })
+    // The download failed: try again in the background (no id = a duplicate).
+    if (messageId && copied.status === 'failed') {
+      await rememberPendingFile(db, { messageId, channelId: channel.id, source: url, key, mime: info.mime })
+    }
   }
 }
 
@@ -168,7 +173,8 @@ type SaveInput = {
   fileSize?: number | null
 }
 
-async function saveMessage(db: SupabaseClient, m: SaveInput) {
+// Returns the new message's id, or null if it was already saved.
+async function saveMessage(db: SupabaseClient, m: SaveInput): Promise<string | null> {
   const { data: messageId, error } = await db.rpc(m.echo ? 'receive_page_echo' : 'receive_customer_message', {
     p_channel_type: 'facebook',
     p_channel_external_id: m.channel.pageId,
@@ -193,6 +199,7 @@ async function saveMessage(db: SupabaseClient, m: SaveInput) {
       .eq('id', messageId)
     if (timeError) console.error('Could not set the echo time', timeError)
   }
+  return messageId as string | null
 }
 
 // The customer opened the chat: they saw every Page message up to `watermark`.

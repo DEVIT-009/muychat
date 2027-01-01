@@ -72,7 +72,7 @@ async function telegramPhoto(bucket: R2Bucket, secret: ChannelSecret, customer: 
     mime: 'image/jpeg',
     size: size.file_size ?? null,
   }
-  if ((await copyTelegramFileToR2(api, bucket, file, key)) === null) throw new Error('download failed')
+  if ((await copyTelegramFileToR2(api, bucket, file, key)).status !== 'saved') throw new Error('download failed')
   return key
 }
 
@@ -85,6 +85,6 @@ async function facebookPhoto(bucket: R2Bucket, secret: ChannelSecret, customer: 
   if (!res.ok) throw new Error(profile.error?.message ?? `Facebook answered ${res.status}`)
   if (!profile.profile_pic) return null
   const key = `avatars/${customer.id}/${crypto.randomUUID()}`
-  if (!(await copyUrlToR2(bucket, profile.profile_pic, key, 'image/jpeg'))) throw new Error('download failed')
+  if ((await copyUrlToR2(bucket, profile.profile_pic, key, 'image/jpeg')).status !== 'saved') throw new Error('download failed')
   return key
 }

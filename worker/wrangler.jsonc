@@ -9,5 +9,7 @@
   "observability": { "enabled": true },
   // Photos, videos and files from chats. Local dev (`pnpm dev`) uses a fake
   // local bucket in .wrangler/, so no Cloudflare account is needed.
-  "r2_buckets": [{ "binding": "FILES", "bucket_name": "muychat-files" }]
+  "r2_buckets": [{ "binding": "FILES", "bucket_name": "muychat-files" }],
+  // Try again to download customer files that failed (src/pending-files.ts).
+  "triggers": { "crons": ["*/5 * * * *"] }
 }

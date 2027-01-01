@@ -20,6 +20,9 @@
 // GET  /files/:messageId             The app gets a message's photo/file, if
 //                                    the user can see that message.
 // POST /shops/invite                 Owner/admin invites someone by email.
+//
+// Every 5 minutes (cron)             Try again to download customer files that
+//                                    failed (pending-files.ts).
 
 import { Bot, GrammyError, InputFile, webhookCallback } from 'grammy'
 import type { Message } from 'grammy/types'
@@ -52,6 +55,7 @@ import {
 } from './facebook'
 import { customerPhotoKey, type CustomerForPhoto } from './customer-photo'
 import { cleanFileName, kindForUpload, MAX_FILE_SIZE, SAFE_IMAGE_TYPES } from './files'
+import { retryPendingFiles } from './pending-files'
 import { createAdminClient, getAppUser, getChannelSecret, type AppUser, type ChannelSecret } from './supabase'
 import {
   botFromSecret,
@@ -953,4 +957,7 @@ app.post('/shops/invite', async (c) => {
   return c.json({ inviteId })
 })
 
-export default app
+export default {
+  fetch: app.fetch,
+  scheduled: (_event, env) => retryPendingFiles(env),
+} satisfies ExportedHandler<Env>
